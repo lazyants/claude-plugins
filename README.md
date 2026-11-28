@@ -13,7 +13,7 @@ Public plugins for [Claude Code](https://claude.com/claude-code). Choose a plugi
 | [`enduser-handbook`](#enduser-handbook--v1190) | 1.19.0 | Write and maintain a user handbook with screenshots from the running app. |
 | [`literary-translator`](#literary-translator--v12221) | 1.222.1 | Translate books with a shared glossary, review, and resumable work. |
 | [`multi-profile-plugins`](#multi-profile-plugins--v161) | 1.6.1 | Diagnose Claude/Codex profile isolation and report usage limits across accounts. |
-| [`software-localizer`](#software-localizer--v081) | 0.8.1 | Translate application strings or audit existing translations. |
+| [`software-localizer`](#software-localizer--v090) | 0.9.0 | Translate application strings or audit existing translations. |
 
 ## Install / update / uninstall
 
@@ -87,7 +87,7 @@ Diagnoses shared plugin stores and configuration paths that cross profile bounda
 
 [Profiles, diagnostics, and usage reports](docs/plugin-guide.md#multi-profile-plugins)
 
-## `software-localizer` — v0.8.1
+## `software-localizer` — v0.9.0
 
 Ask: “Translate this app into German,” or “Audit our German translation.”
 
@@ -100,6 +100,8 @@ Collection followed by ledger sync retires deleted message IDs from export while
 Raising `max_rounds` gives escalated messages more rounds: the next ledger sync returns each one still below the new limit to translation, with a note naming both limits.
 
 Translate, review and audit prompts carry each canon entry with only the batch's locale and messages, so a canon that serves many locales no longer fills most of every prompt.
+
+An operator can remove an unapproved canon candidate that is not a term, such as a message placeholder; the history records the entry, who and why.
 
 [Setup and supported scope](plugins/software-localizer/README.md)
 

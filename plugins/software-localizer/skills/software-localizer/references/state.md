@@ -166,6 +166,27 @@ adding or redoing research never makes a translation stale. It is durable eviden
 with `canon.json` and `canon.history.json` — the record of why a term was chosen — and
 `canon.py approve` copies a summary of it into the history event of each approval.
 
+## Removed entries
+
+`canon.py remove` deletes an entry no person has approved: none of its translations is
+`approved`, and a DNT has no `approved_by`. An unknown or approved entry, or a blank `--by` or
+`--reason`, refuses and writes nothing. Otherwise it appends this event to `canon.history.json`:
+
+```json
+{"action": "remove", "entry": "d-attribute", "locale": null,
+ "before": {"id": "d-attribute", "...": "the whole entry"}, "after": null,
+ "reason": "…", "by": "<operator>", "at": "…",
+ "research_before": {"de": {"...": "the record"}}}
+```
+
+It then deletes the entry's record from each `canon.research/<locale>.json` and the entry from
+`canon.json`. The lock, ledger and audit requests are not touched: an unapproved entry is in none
+of them. A later candidate whose slug matches can be given the freed id; it starts without
+research. `import` does not read removals, so a later turn can propose the same candidate again.
+The files are separate atomic replacements: after an interrupted removal, compare `canon.json`
+and the research files with the appended event before running it again, which would append a
+second event.
+
 ## Approved audit context
 
 Existing `canon.json` files need no changes. To carry an already-reviewed concept group into

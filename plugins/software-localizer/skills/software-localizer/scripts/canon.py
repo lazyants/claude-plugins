@@ -37,7 +37,10 @@ Legacy approved entries without it retain their existing scope until the next
 import captures it. `scope` displays active/pending ids and the entire entry's
 hash; `change-scope` applies only a person's hash-bound explicit delta.
 `R/canon.history.json` is an append-only record of
-every approval and change (who, when, before, after).
+every approval, change and removal (who, when, before, after). `remove`
+deletes an entry no person has approved -- a model candidate that is not a
+term -- and its research records; the event keeps both, and an approved
+entry refuses.
 
 `R/canon.research/<locale>.json` holds the usage-research evidence for that
 locale's entries (one file per locale, so parallel per-locale loops never
@@ -921,6 +924,52 @@ def change_note(root, canon: dict, entry_id: str, expect: str, note: str, reason
     return event
 
 
+# ---------------------------------------------------------------------------
+# remove
+# ---------------------------------------------------------------------------
+
+
+def remove(root, canon: dict, entry_id: str, reason: str, by: str) -> dict:
+    """Delete an entry no person has approved, recording what, who and why.
+
+    Refuses (exit 1), before any write, an unknown entry, a blank `by` or
+    `reason`, and an approved entry (the test `change_note` uses): an
+    approved entry is in `canon.lock.json`, and removing it would change
+    what packets and candidate hashes rely on. The entry's research records
+    leave with it, snapshotted in the event: `_new_id` gives a freed id to
+    the next candidate with the same slug, which must not inherit evidence
+    about another entry, and `research_verify` must not spend a turn on a
+    removed one. History is written first and the caller saves the canon
+    last, so an interrupted removal leaves a record, never a silent deletion.
+    """
+    root = Path(root)
+    entry = _find_by_id(canon, entry_id)
+    if entry is None:
+        lz_common.fail(f"no canon entry: {entry_id}", lz_common.EXIT_FAIL, entry=entry_id)
+    if not by.strip() or not reason.strip():
+        lz_common.fail("remove requires non-empty --by and --reason", lz_common.EXIT_FAIL, entry=entry_id)
+    is_approved = (bool(entry.get("approved_by")) if entry["kind"] == "dnt" else
+                   any(t.get("status") == "approved" for t in entry.get("translations", {}).values()))
+    if is_approved:
+        lz_common.fail(
+            f"{entry_id} is approved; remove takes only an entry no person has approved",
+            lz_common.EXIT_FAIL, entry=entry_id,
+        )
+    records = {p.stem: load_research(root, p.stem) for p in sorted((root / RESEARCH_DIR_NAME).glob("*.json"))}
+    event = {
+        "at": lz_common.now_iso(), "by": by, "action": "remove", "entry": entry_id, "locale": None,
+        "before": deepcopy(entry), "after": None, "reason": reason,
+        "research_before": {locale: deepcopy(data["entries"][entry_id])
+                            for locale, data in records.items() if entry_id in data["entries"]},
+    }
+    _append_history(root, event)
+    for locale in event["research_before"]:
+        del records[locale]["entries"][entry_id]
+        save_research(root, locale, records[locale])
+    canon["entries"].remove(entry)
+    return event
+
+
 def _cmd_import(args) -> int:
     root = lz_common.resolve_root(args.root)
     data = lz_common.read_json(Path(args.file), "canon import file")
@@ -983,6 +1032,16 @@ def _cmd_change_note(args) -> int:
     return lz_common.EXIT_OK
 
 
+def _cmd_remove(args) -> int:
+    root = lz_common.resolve_root(args.root)
+    canon = load(root)
+    event = remove(root, canon, args.entry, args.reason, args.by)
+    save(root, canon)
+    lz_common.emit({"ok": True, **{k: v for k, v in event.items() if k != "research_before"},
+                    "research_locales": sorted(event["research_before"])})
+    return lz_common.EXIT_OK
+
+
 def build_parser():
     parser = lz_common.make_parser("canon.py", "Canon (glossary) management")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -1031,6 +1090,12 @@ def build_parser():
     p_note.add_argument("--reason", required=True)
     p_note.add_argument("--by", required=True)
 
+    p_remove = sub.add_parser("remove", help="delete an unapproved entry, recording who removed it and why")
+    p_remove.add_argument("--root", required=True)
+    p_remove.add_argument("--entry", required=True)
+    p_remove.add_argument("--reason", required=True)
+    p_remove.add_argument("--by", required=True)
+
     return parser
 
 
@@ -1039,7 +1104,7 @@ def main() -> int:
     dispatch = {
         "import": _cmd_import, "approve": _cmd_approve, "freeze": _cmd_freeze, "change": _cmd_change,
         "scope": _cmd_scope, "change-scope": _cmd_change_scope,
-        "change-note": _cmd_change_note,
+        "change-note": _cmd_change_note, "remove": _cmd_remove,
     }
     return dispatch[args.command](args)
 
