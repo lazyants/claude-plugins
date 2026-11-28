@@ -332,7 +332,8 @@ def _check_cli(evidence, packet, prefix, suffix, output):
 
 def _codex_kinds(payload):
     metadata = payload.get("internal_chat_message_metadata_passthrough")
-    return metadata.get("content_item_kinds") if isinstance(metadata, dict) else None
+    kinds = metadata.get("content_item_kinds") if isinstance(metadata, dict) else None
+    return kinds or []
 
 
 def _codex_text(blocks, block_type, single=False):
@@ -348,6 +349,15 @@ def _codex_harness_setting(row):
     metadata = row.get("metadata")
     return (row["payload"].get("type") == "configuration_update" and isinstance(metadata, dict)
             and metadata.get("harness_authored_configuration") is True)
+
+
+def _codex_hook_item(payload):
+    """A response item a Codex hook wrote: flagged by its provenance, or of a `hooks.` content kind."""
+    metadata = payload.get("internal_chat_message_metadata_passthrough")
+    entries = metadata.get("content_item_metadata") if isinstance(metadata, dict) else None
+    flagged = any(isinstance(m, dict) and isinstance(m.get("provenance"), dict) and m["provenance"].get("hook") is True
+                  for m in entries or [])
+    return flagged or any(isinstance(k, str) and k.startswith("hooks.") for k in _codex_kinds(payload))
 
 
 def _check_codex(evidence, expected_prompt, output):
@@ -371,42 +381,38 @@ def _check_codex(evidence, expected_prompt, output):
         raise HandoffError("Codex review must come from a codex exec session")
     if meta.get("forked_from_id") is not None or meta.get("history_base") is not None:
         raise HandoffError("a forked Codex session carries another session's history; start a fresh one")
-    if not isinstance(context.get("sandbox_policy"), dict) or context["sandbox_policy"].get("type") != "read-only":
+    sandbox_policy = context.get("sandbox_policy")
+    if not isinstance(sandbox_policy, dict) or sandbox_policy.get("type") != "read-only":
         raise HandoffError("Codex review must run in the read-only sandbox")
     items = [r["payload"] for r in rows if r.get("type") == "response_item" and not _codex_harness_setting(r)]
     for p in items:
         if p.get("type") not in CODEX_RESPONSE_TYPES:
             raise HandoffError(f"Codex review session holds a {p.get('type')!r} item (a tool call or another "
                                "non-message item); the packet in the prompt must be its only input")
-    for p in items:
-        metadata = p.get("internal_chat_message_metadata_passthrough")
-        entries = metadata.get("content_item_metadata") if isinstance(metadata, dict) else None
-        if (any(isinstance(m, dict) and isinstance(m.get("provenance"), dict) and m["provenance"].get("hook") is True
-                for m in entries or [])
-                or any(isinstance(k, str) and k.startswith("hooks.") for k in _codex_kinds(p) or [])):
-            raise HandoffError("a Codex hook added content to the review turn; run codex exec with --disable hooks")
-    if any(isinstance(p.get("item"), dict) and p["item"].get("type") == "HookPrompt"
-           for p in payloads("event_msg", "item_completed")):
+    if any(_codex_hook_item(p) for p in items):
+        raise HandoffError("a Codex hook added content to the review turn; run codex exec with --disable hooks")
+    completed_items = [p["item"] for p in payloads("event_msg", "item_completed") if isinstance(p.get("item"), dict)]
+    if any(item.get("type") == "HookPrompt" for item in completed_items):
         raise HandoffError("a Codex hook added a prompt to the review turn; run codex exec with --disable hooks")
     messages = [p for p in items if p.get("type") == "message"]
-    requests = [p for p in messages if "user.text" in (_codex_kinds(p) or [])]
+    requests = [p for p in messages if "user.text" in _codex_kinds(p)]
     if len(requests) != 1 or requests[0].get("role") != "user" or _codex_kinds(requests[0]) != ["user.text"]:
         raise HandoffError("Codex review needs exactly one original user prompt")
     # Stdin carries prompt.md's bytes, so no re-escaped variant of the packet is accepted.
     if _codex_text(requests[0].get("content"), "input_text", single=True) != expected_prompt:
         raise HandoffError("Codex prompt differs from prompt.md (input-fidelity failure)")
-    user_items = [p["item"] for p in payloads("event_msg", "item_completed")
-                  if isinstance(p.get("item"), dict) and p["item"].get("type") == "UserMessage"]
+    user_items = [item for item in completed_items if item.get("type") == "UserMessage"]
     if len(user_items) != 1 or _codex_text(user_items[0].get("content"), "text") != expected_prompt:
         raise HandoffError("Codex user message differs from prompt.md (input-fidelity failure)")
     answers = [p for p in messages if p.get("role") == "assistant"]
     if not answers or answers[-1].get("phase") != "final_answer":
         raise HandoffError("Codex session did not end with a final answer")
-    final = _codex_text(answers[-1].get("content"), "output_text")
+    final_text = _codex_text(answers[-1].get("content"), "output_text")
     if not isinstance(completion.get("last_agent_message"), str):
         raise HandoffError("Codex turn completion has no final message")
-    if len({_digest(_result_json({"content": final})),
-            _digest(_result_json({"content": completion["last_agent_message"]})), _digest(output)}) != 1:
+    final_answer = _result_json({"content": final_text})
+    completed_answer = _result_json({"content": completion["last_agent_message"]})
+    if len({_digest(o) for o in (final_answer, completed_answer, output)}) != 1:
         raise HandoffError("saved output, Codex final answer and turn completion differ")
     return {"transport": "codex-exec", "session_id": session, "model": context.get("model"),
             "effort": context.get("effort"), "sandbox": "read-only", "cli_version": meta.get("cli_version"),
@@ -529,11 +535,7 @@ def capture(run_dir, output_path, transcript, tool_use_id=None, cli_stream=None,
 
 
 def verify(run_dir, output_path):
-    return verified(run_dir, output_path)[:2]
-
-
-def verified(run_dir, output_path):
-    """`verify`, also returning the replayed receipt bindings (transport, session, model)."""
+    """The verified packet and output, and the replayed receipt bindings (transport, session, model)."""
     try:
         receipt = _read_json(receipt_path(output_path))
         if (not isinstance(receipt, dict) or type(receipt.get("schema")) is not int

@@ -80,7 +80,9 @@ def _codex_reviewer(entry):
 
 def _reviewer_lines(entry):
     reviewer = _codex_reviewer(entry)
-    return [f"  - reviewed by: Codex ({reviewer.get('model') or 'model not recorded'})"] if reviewer else []
+    if reviewer is None:
+        return []
+    return [f"  - reviewed by: Codex ({reviewer.get('model') or 'model not recorded'})"]
 
 
 def _row_exported(msg_id, entry, message):

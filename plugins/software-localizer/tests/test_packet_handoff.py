@@ -46,7 +46,7 @@ def test_equivalent_json_escaping_preserves_values_and_instructions(work_root, k
     request = request_for(directory, packet, ascii)
     assert request["run_in_background"] is False
     receipt = record_agent_turn(directory, output, request)
-    actual_packet, actual_output = packet_handoff.verify(directory, output)
+    actual_packet, actual_output, _ = packet_handoff.verify(directory, output)
     assert actual_packet == packet
     assert actual_packet["items"][0]["value"] == TEXT
     assert actual_output["verdicts"]["a"]["verdict"] == "pass"
@@ -467,6 +467,11 @@ def codex_records(directory, output, mutate=None):
     return path
 
 
+def _tool_call_row():
+    return {"type": "response_item", "payload": {
+        "type": "function_call", "name": "exec_command", "arguments": "{}", "call_id": "call-1"}}
+
+
 def _payloads(rows, row_type, payload_type=None):
     return [r["payload"] for r in rows if r["type"] == row_type
             and (payload_type is None or r["payload"].get("type") == payload_type)]
@@ -493,10 +498,9 @@ def test_codex_review_receipt_binds_session_model_and_whole_rollout(work_root):
     assert (receipt["session_id"], receipt["model"], receipt["sandbox"]) == (CODEX_SESSION, "synthetic-model", "read-only")
     rows = [json.loads(line) for line in rollout.read_text().splitlines()]
     assert receipt["rollout_sha256"] == lz_common.sha256_json(rows)
-    actual_packet, actual_output, bindings = packet_handoff.verified(directory, output)
+    actual_packet, actual_output, bindings = packet_handoff.verify(directory, output)
     assert actual_packet == packet and actual_output == json.loads(output.read_text())
     assert bindings["transport"] == "codex-exec" and bindings["session_id"] == CODEX_SESSION
-    assert packet_handoff.verify(directory, output)[0] == packet
 
 
 @pytest.mark.parametrize("kind", [k for k in packet_handoff.GUARDED_KINDS if k != "review"])
@@ -549,8 +553,7 @@ def test_codex_actual_input_freshness_tools_and_answer_are_enforced(work_root, m
             meta["forked_from_id"] = "translating-session"
             meta["history_base"] = {"thread_id": "translating-session", "end_ordinal_exclusive": 20}
         elif mutation == "tool":
-            rows.insert(-2, {"type": "response_item", "payload": {
-                "type": "function_call", "name": "exec_command", "arguments": "{}", "call_id": "call-1"}})
+            rows.insert(-2, _tool_call_row())
         elif mutation == "sandbox":
             _payloads(rows, "turn_context")[0]["sandbox_policy"]["type"] = "workspace-write"
         elif mutation == "source":
@@ -618,7 +621,7 @@ def test_codex_verify_rechecks_every_binding(work_root, tamper):
         lz_common.atomic_write_json(pointer, obj)
     elif tamper == "output":
         lz_common.atomic_write_json(output, {"verdicts": {}})
-    else:
+    elif tamper == "crlf":
         prompt = directory / "prompt.md"
         prompt.write_bytes(prompt.read_bytes().replace(b"\n", b"\r\n"))
     with pytest.raises(SystemExit):
@@ -630,8 +633,7 @@ def test_codex_verify_replays_the_session_rows_not_only_their_digest(work_root, 
     receipt = packet_handoff.capture(directory, output, codex_records(directory, output), codex=True)
     capsys.readouterr()
     evidence = json.loads(Path(receipt["evidence"]).read_text())
-    evidence["rows"].insert(-2, {"type": "response_item", "payload": {
-        "type": "function_call", "name": "exec_command", "arguments": "{}", "call_id": "call-1"}})
+    evidence["rows"].insert(-2, _tool_call_row())
     lz_common.atomic_write_json(receipt["evidence"], evidence)
     pointer = packet_handoff.receipt_path(output)
     obj = json.loads(pointer.read_text())

@@ -1055,7 +1055,7 @@ def _valid_verdict_shape(verdict: dict, is_plural: bool) -> bool:
 
 
 def accept_review(root: Path, cfg: dict, packet: dict, output: dict, ledger_data: dict,
-                  batch_name: str, run_dir: Path, reviewer: dict | None = None) -> dict:
+                  batch_name: str, run_dir: Path, reviewer: dict) -> dict:
     return _accept_review_or_audit(root, cfg, packet, output, ledger_data, batch_name, run_dir, kind="review",
                                    reviewer=reviewer)
 
@@ -1151,7 +1151,7 @@ def _accept_review_or_audit(root: Path, cfg: dict, packet: dict, output: dict, l
             "issues": verdict.get("issues", []),
             "run": batch_name,
         }
-        if kind == "review" and reviewer is not None:
+        if reviewer is not None:
             # Which receipt route produced this verdict: Claude Agent or CLI, or Codex.
             run_verdict["reviewer"] = dict(reviewer)
 
@@ -1347,7 +1347,7 @@ def do_accept(root: Path, run_dir: Path, output_path: Path) -> dict:
     kind = packet.get("kind")
     bindings = None
     if kind in packet_handoff.GUARDED_KINDS:
-        packet, output, bindings = packet_handoff.verified(run_dir, output_path)
+        packet, output, bindings = packet_handoff.verify(run_dir, output_path)
     batch_name = packet.get("batch", run_dir.name)
     cfg = lz_common.load_config(root)
     if bindings and bindings.get("transport") == "codex-exec" and cfg["reviewer"] != "codex":
