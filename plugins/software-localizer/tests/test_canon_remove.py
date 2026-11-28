@@ -80,9 +80,9 @@ def test_remove_deletes_an_unapproved_entry_and_records_it(work_root):
 
 
 def test_remove_takes_the_entry_research_records_with_it(work_root):
-    seed(work_root, [entry("t-cart"), entry("t-note", source="Phase-4-owned. Coordinate first.")],
-         research={"de": {"t-note": research_record("Phase-4-owned."), "t-cart": research_record("Cart")},
-                   "ru": {"t-note": research_record("Phase-4-owned.")}})
+    seed(work_root, [entry("t-cart"), entry("t-note", source="Owned by another team. Coordinate first.")],
+         research={"de": {"t-note": research_record("Owned by another team."), "t-cart": research_record("Cart")},
+                   "ru": {"t-note": research_record("Owned by another team.")}})
     data = canon.load(work_root)
     kept = canon.load_research(work_root, "de")["entries"]["t-cart"]
     removed = {loc: canon.load_research(work_root, loc)["entries"]["t-note"] for loc in ("de", "ru")}
@@ -115,7 +115,7 @@ def test_a_reused_id_starts_without_the_removed_entry_research(work_root):
 @pytest.mark.parametrize("entries, entry_id, by, reason", [
     pytest.param([entry("t-cart", translations={"de": proposed("Wagen"), "ru": approved("Корзина")})],
                  "t-cart", "alice", "not a term", id="approved-in-one-locale"),
-    pytest.param([entry("d-brand", kind="dnt", source="Kinprove", approved_by="alice",
+    pytest.param([entry("d-brand", kind="dnt", source="SampleBrand", approved_by="alice",
                         approved_at="2026-01-01T00:00:00Z", approved_occurrences=["m1"])],
                  "d-brand", "alice", "not a term", id="approved-dnt"),
     pytest.param([entry("t-cart")], "t-missing", "alice", "not a term", id="unknown-entry"),
@@ -124,7 +124,7 @@ def test_a_reused_id_starts_without_the_removed_entry_research(work_root):
 ])
 def test_remove_refuses_without_writing(work_root, entries, entry_id, by, reason):
     seed(work_root, entries, research={"de": {"t-cart": research_record("Cart"),
-                                              "d-brand": research_record("Kinprove")}})
+                                              "d-brand": research_record("SampleBrand")}})
     before = state_bytes(work_root)
     data = canon.load(work_root)
 
