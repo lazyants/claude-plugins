@@ -103,7 +103,7 @@ Translate, review and audit prompts carry each canon entry with only the batch's
 
 An operator can remove an unapproved canon candidate that is not a term, such as a message placeholder; the history records the entry, who and why.
 
-An operator can choose Codex as the reviewer, for example when Claude review turns keep being stopped. A Codex review is accepted only with a receipt from its own fresh, read-only, tool-free session, and the report marks the values Codex reviewed.
+An operator can choose Codex as the reviewer, for example when Claude review turns keep being stopped. A Codex review is accepted only with a receipt from its own fresh, read-only, tool-free session, and the report marks the exported and ready values Codex reviewed.
 
 [Setup and supported scope](plugins/software-localizer/README.md)
 

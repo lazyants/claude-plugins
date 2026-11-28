@@ -19,7 +19,8 @@ All notable changes to `lazyants/claude-plugins` are documented here, with one e
 - A Claude receipt is still accepted for a review under either setting, so Codex can take only the
   batches Claude cannot finish. Canon, research, research verification and audit stay Claude-only.
 - Each accepted review verdict records its `reviewer` (route, model, session id), and
-  `report.py` marks every value Codex reviewed and counts them in its summary.
+  `report.py` marks every exported or ready-to-export value Codex reviewed and counts them in its
+  summary. The documented command runs Codex with `--disable hooks` and `--disable memories`.
 
 ## [software-localizer 0.9.0] — 2026-11-28
 

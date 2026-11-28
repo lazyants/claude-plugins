@@ -121,8 +121,9 @@ Run each review batch in a fresh, read-only session that keeps the project's age
 out, as for translation, then capture and accept:
 
 ```bash
-codex exec -s read-only --skip-git-repo-check -c project_doc_max_bytes=0 -C <batch-dir> \
-  -o <batch-dir>/review.out.json - < <batch-dir>/prompt.md > <batch-dir>/codex.log 2>&1
+codex exec --disable hooks --disable memories -s read-only --skip-git-repo-check \
+  -c project_doc_max_bytes=0 -C <batch-dir> -o <batch-dir>/review.out.json \
+  - < <batch-dir>/prompt.md > <batch-dir>/codex.log 2>&1
 grep -m1 'session id:' <batch-dir>/codex.log
 find "${CODEX_HOME:-$HOME/.codex}/sessions" -name 'rollout-*-<session-id>.jsonl'
 python3 S/packet_handoff.py --run <batch-dir> --output <batch-dir>/review.out.json \
@@ -130,8 +131,11 @@ python3 S/packet_handoff.py --run <batch-dir> --output <batch-dir>/review.out.js
 python3 S/packets.py accept --root R --run <batch-dir> --output <batch-dir>/review.out.json
 ```
 
-Do not pass `--ephemeral`: it writes no rollout, and without one there is no receipt. Do not
-resume or fork a session, and never review in the session that translated.
+`--disable hooks` keeps the profile's hooks (a plugin's session-start note, for example) from
+adding text to the turn, which the capture would refuse. `--disable memories` keeps notes from
+the profile's other sessions out of the review. Do not pass `--ephemeral`: it writes no rollout,
+and without one there is no receipt. Do not resume or fork a session, and never review in the
+session that translated.
 
 The capture reads the session's own rollout JSONL and keeps every row as the attempt's evidence;
 acceptance replays all checks on those rows. It requires one `codex exec` session that is not a
@@ -140,9 +144,12 @@ content added by a hook. The session's one user prompt and its user-message even
 `prompt.md` exactly; a re-serialized packet is refused. The final answer (phase
 `final_answer`), the turn's last agent message and the `-o` file must hold the same JSON. The
 receipt binds the session id, model, reasoning effort, CLI version and a digest of all rows.
+Codex's own record of a reasoning setting is not a tool call. The attempt directory keeps the
+whole session log, including the instructions Codex adds itself; keep it out of anything you
+share.
 
 Each accepted review verdict records its `reviewer` (route, model and session id; Claude routes
-too), and `report.py` marks every value Codex reviewed. As with the Claude routes, the receipt
+too), and `report.py` marks every exported or ready-to-export value Codex reviewed. As with the Claude routes, the receipt
 covers the prompt, not the instructions Codex adds itself (its base instructions, memories,
 skills or a global `AGENTS.md`). It proves input transport, not that the review is right.
 

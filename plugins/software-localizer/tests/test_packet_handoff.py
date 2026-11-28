@@ -517,6 +517,7 @@ def _reserialized(directory, packet):
 @pytest.mark.parametrize("mutation", [
     "value", "reserialized", "instructions", "second_prompt", "resumed", "forked", "tool", "sandbox",
     "source", "unfinished", "commentary", "completion_answer", "final_answer", "output", "hook", "user_item",
+    "hook_kind", "hook_prompt", "client_setting",
 ])
 def test_codex_actual_input_freshness_tools_and_answer_are_enforced(work_root, mutation):
     directory, output, packet = batch(work_root, "review")
@@ -565,6 +566,19 @@ def test_codex_actual_input_freshness_tools_and_answer_are_enforced(work_root, m
             harness["internal_chat_message_metadata_passthrough"]["content_item_metadata"][0]["provenance"]["hook"] = True
         elif mutation == "user_item":
             _prompt_records(rows)[1]["text"] += " "
+        elif mutation == "hook_kind":
+            # An MCP hook's context carries tool provenance and no hook flag.
+            rows.insert(3, {"type": "response_item", "payload": {
+                "type": "message", "role": "developer", "content": [{"type": "input_text", "text": "Hook note."}],
+                "internal_chat_message_metadata_passthrough": {
+                    "content_item_kinds": ["hooks.additional_context"],
+                    "content_item_metadata": [{"provenance": {"type": "tool"}}]}}})
+        elif mutation == "hook_prompt":
+            rows.insert(-2, {"type": "event_msg", "payload": {
+                "type": "item_completed", "item": {"type": "HookPrompt", "id": "hook-1"}}})
+        elif mutation == "client_setting":
+            rows.insert(3, {"type": "response_item", "metadata": {"harness_authored_configuration": False},
+                            "payload": {"type": "configuration_update", "reasoning": {"effort": "low"}}})
 
     rollout = codex_records(directory, output, mutate)
     if mutation == "output":
@@ -572,6 +586,19 @@ def test_codex_actual_input_freshness_tools_and_answer_are_enforced(work_root, m
     with pytest.raises(SystemExit):
         packet_handoff.capture(directory, output, rollout, codex=True)
     assert json.loads(packet_handoff.receipt_path(output).read_text())["status"] == "rejected"
+
+
+def test_codex_harness_reasoning_setting_is_not_a_tool_call(work_root):
+    directory, output, _ = batch(work_root, "review")
+
+    def mutate(rows):
+        rows.insert(3, {"type": "response_item",
+                        "metadata": {"harness_authored_configuration": True, "client_authored": False},
+                        "payload": {"type": "configuration_update", "reasoning": {"effort": "medium"}}})
+
+    rollout = codex_records(directory, output, mutate)
+    assert packet_handoff.capture(directory, output, rollout, codex=True)["status"] == "verified"
+    packet_handoff.verify(directory, output)
 
 
 @pytest.mark.parametrize("tamper", ["row", "receipt", "output", "crlf"])
@@ -610,7 +637,7 @@ def test_codex_verify_replays_the_session_rows_not_only_their_digest(work_root, 
     lz_common.atomic_write_json(pointer, obj)
     with pytest.raises(SystemExit):
         packet_handoff.verify(directory, output)
-    assert "called a tool" in json.loads(capsys.readouterr().out.splitlines()[-1])["error"]
+    assert "'function_call' item" in json.loads(capsys.readouterr().out.splitlines()[-1])["error"]
 
 
 def _handoff_cli(*args):

@@ -23,7 +23,7 @@ native speaker.
 - **Models.** Codex translates (read-only, returns JSON); Claude subagents review, audit, propose
   the canon, research and verify term usage on the web, and check adapter coverage. An operator
   can set `"reviewer": "codex"` so that fresh read-only Codex sessions review instead; each
-  verdict records its reviewer, and the report marks the values Codex reviewed.
+  verdict records its reviewer, and the report marks the exported and ready values Codex reviewed.
 - **Approved audit context.** Explicit reviewed concept groups, scope notes and approved term
   occurrences accompany audit messages without expanding mechanical enforcement
   ([format and bounds](skills/software-localizer/references/state.md#approved-audit-context)).
