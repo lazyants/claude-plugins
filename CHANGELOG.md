@@ -22,6 +22,22 @@ All notable changes to `lazyants/claude-plugins` are documented here, with one e
 - Quota-header failures remain unknown or gapped; paid-overage capacity and reset vouchers
   never count as subscription headroom.
 
+## [software-localizer 0.8.0] — 2026-11-28
+
+### Changed
+
+- `ledger.py sync` returns an `escalated` message to `pending` when its `rounds` is below the
+  current `max_rounds` (#1052). An operator who raises the limit after reading the escalation
+  report no longer has to edit `ledger/<locale>.json` by hand. Messages at or above the limit
+  stay escalated, and a translation that appeared in the project still makes the message
+  `existing`.
+- Each reopen adds a ledger note naming the old and new limits and is listed in the sync
+  report's `notes` and a `reopened` count. Escalations now record the limit they reached; for
+  an older one the note says the old limit was not recorded.
+- The failed candidate stays, so the next translate round carries its problems. A review proposal
+  kept at the old limit moves into the reopen note, so a later escalation is never reported with
+  a proposal from an earlier round.
+
 ## [software-localizer 0.7.2] — 2026-10-30
 
 ### Fixed

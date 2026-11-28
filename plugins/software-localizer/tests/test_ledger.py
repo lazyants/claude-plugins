@@ -475,6 +475,103 @@ def test_sync_escalated_to_existing_on_new_human_target(work_root):
     assert entry["candidate"] is None
 
 
+# --- sync: a raised max_rounds reopens escalated messages (#1052) --------
+
+
+def _escalate(work_root, cfg, msg, rounds, max_rounds=None, review_proposal=None):
+    """Put `msg`'s de entry where `packets.py` leaves it at the limit: a
+    failed candidate bound to the current hashes, `rounds` used, then
+    `mark_escalated` (with or without the limit, as an older ledger has it)."""
+    sync_once(work_root, cfg, make_messages([msg]))
+    ledger_data = ledger.load(work_root)
+    entry = ledger_data["locales"]["de"][msg["id"]]
+    entry["candidate"] = make_candidate(
+        value="Hallo", checks="fail",
+        source_sha256=ledger.source_sha256(msg), context_sha256=ledger.context_sha256(msg, "de"),
+        style_sha256=ledger.style_sha256(cfg, "de"),
+    )
+    entry["candidate"]["problems"] = [{"check": "argument_parity", "detail": "missing {name}"}]
+    entry["rounds"] = rounds
+    if review_proposal is not None:
+        entry["review_proposal"] = review_proposal
+    ledger.mark_escalated(ledger_data, "de", msg["id"], [{"check": "argument_parity", "detail": "missing {name}"}],
+                          max_rounds=max_rounds)
+    ledger.save(work_root, ledger_data)
+    return entry["candidate"]
+
+
+def test_sync_keeps_escalated_at_the_limit_and_reopens_once_it_is_raised(work_root):
+    cfg = make_cfg()  # max_rounds 3
+    msg = make_message("m1", "Hello {name}")
+    candidate = _escalate(work_root, cfg, msg, rounds=3, max_rounds=3)
+
+    report = sync_once(work_root, cfg, make_messages([msg]))
+    assert ledger.load(work_root)["locales"]["de"]["m1"]["state"] == "escalated"
+    assert report["counts"]["de"]["reopened"] == 0
+    assert report["notes"] == []
+
+    raised = {**cfg, "max_rounds": 5}
+    report = sync_once(work_root, raised, make_messages([msg]))
+    entry = ledger.load(work_root)["locales"]["de"]["m1"]
+    text = "reopened: max_rounds raised from 3 to 5, 3 rounds used"
+    assert entry["state"] == "pending"
+    assert entry["rounds"] == 3
+    assert entry["candidate"] == candidate  # the next translate round carries its problems
+    assert entry["notes"][-1]["note"] == text
+    assert report["counts"]["de"]["reopened"] == 1
+    assert report["notes"] == [{"locale": "de", "id": "m1", "note": text}]
+
+    report = sync_once(work_root, raised, make_messages([msg]))
+    assert report["counts"]["de"]["reopened"] == 0
+    assert [n["note"] for n in ledger.load(work_root)["locales"]["de"]["m1"]["notes"]].count(text) == 1
+
+
+@pytest.mark.parametrize("rounds,expected", [(4, "pending"), (5, "escalated"), (6, "escalated")])
+def test_sync_reopens_only_entries_below_the_current_max_rounds(work_root, rounds, expected):
+    cfg = make_cfg()
+    msg = make_message("m1", "Hello {name}")
+    _escalate(work_root, cfg, msg, rounds=rounds, max_rounds=3)
+    sync_once(work_root, {**cfg, "max_rounds": 5}, make_messages([msg]))
+    assert ledger.load(work_root)["locales"]["de"]["m1"]["state"] == expected
+
+
+def test_sync_reopen_note_says_when_the_old_limit_was_not_recorded(work_root):
+    cfg = make_cfg()
+    msg = make_message("m1", "Hello {name}")
+    _escalate(work_root, cfg, msg, rounds=3)  # an escalation note from before #1052
+    sync_once(work_root, {**cfg, "max_rounds": 5}, make_messages([msg]))
+    entry = ledger.load(work_root)["locales"]["de"]["m1"]
+    assert entry["state"] == "pending"
+    assert entry["notes"][-1]["note"] == (
+        "reopened: max_rounds is now 5, 3 rounds used; the limit at escalation was not recorded")
+
+
+def test_sync_reopen_moves_the_kept_review_proposal_into_the_note(work_root):
+    """A proposal kept at the old limit belongs to that escalation. Left on
+    the entry, a later escalation through a failed translate check would
+    list it in the report as if that round had kept it."""
+    cfg = make_cfg()
+    msg = make_message("m1", "Hello {name}")
+    proposal = {"value": "Hallo {name}", "issues": [{"kind": "grammar", "text": "x"}], "run": "review-1"}
+    _escalate(work_root, cfg, msg, rounds=3, max_rounds=3, review_proposal=proposal)
+    sync_once(work_root, {**cfg, "max_rounds": 5}, make_messages([msg]))
+    entry = ledger.load(work_root)["locales"]["de"]["m1"]
+    assert "review_proposal" not in entry
+    assert entry["notes"][-1]["review_proposal"] == proposal
+
+
+def test_sync_new_human_target_still_wins_over_reopening(work_root):
+    cfg = make_cfg()
+    msg = make_message("m1", "Hello {name}")
+    _escalate(work_root, cfg, msg, rounds=1, max_rounds=1)
+    msg["targets"] = {"de": "Hallo {name}"}
+    report = sync_once(work_root, cfg, make_messages([msg]))
+    entry = ledger.load(work_root)["locales"]["de"]["m1"]
+    assert entry["state"] == "existing"
+    assert report["counts"]["de"]["reopened"] == 0
+    assert not any(n["note"].startswith("reopened") for n in entry["notes"])
+
+
 # --- sync: existing / human_locked note on drift, state kept -------------
 
 
@@ -903,6 +1000,13 @@ def test_mark_escalated():
     entry = ledger_data["locales"]["de"]["m1"]
     assert entry["state"] == "escalated"
     assert entry["notes"][-1]["problems"] == [{"check": "parse", "detail": "x"}]
+    assert "max_rounds" not in entry["notes"][-1]
+
+
+def test_mark_escalated_records_the_limit_it_was_reached_under():
+    ledger_data = {"locales": {"de": {"m1": {"state": "pending", "notes": []}}}}
+    ledger.mark_escalated(ledger_data, "de", "m1", [], max_rounds=3)
+    assert ledger_data["locales"]["de"]["m1"]["notes"][-1]["max_rounds"] == 3
 
 
 # --- exportable / record_export -------------------------------------------

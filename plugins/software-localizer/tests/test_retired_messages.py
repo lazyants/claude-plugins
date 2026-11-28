@@ -28,7 +28,8 @@ def test_sync_retires_without_losing_evidence_and_resumes_unchanged_ids(work_roo
     )
     entry["audit"] = {"verdict": "fail", "run": "prior-audit", "issues": ["historical finding"]}
     entry["notes"] = [{"at": "2026-10-01T00:00:00Z", "note": "prior decision"}]
-    entry["rounds"] = 2
+    # At the limit: below it, the returning sync would reopen an escalated entry (#1052).
+    entry["rounds"] = cfg["max_rounds"]
     ledger.save(work_root, data)
     before = copy.deepcopy(entry)
     assert ledger.exportable(data, "de") == ["old"]

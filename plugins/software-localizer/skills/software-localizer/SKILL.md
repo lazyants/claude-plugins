@@ -429,7 +429,9 @@ python3 S/packets.py build --root R --kind review --locale L
 
 Claude subagent per batch (`prompt.md`, JSON only) → save → `packets.py accept`. Repeat
 translate (fix rounds carry the problems) and review until `packets.py build` finds nothing, or
-the rest is `escalated`.
+the rest is `escalated`. To give escalated messages more rounds, raise `max_rounds` in
+`localize.json` and run `ledger.py sync`: messages below the new limit return to `pending`.
+Never edit the ledger by hand for this.
 
 Before retrying a `whitespace` failure, inspect the caller when the value is a sentence fragment.
 If the locale needs a different boundary, pause that message and save its failed value and check

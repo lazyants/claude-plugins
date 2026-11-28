@@ -9,7 +9,7 @@
 | `translated` | the plugin exported this value and the project still has it | a source/style change → `stale`; a change by someone else → `human_locked` |
 | `stale` | the source or the locale's style changed since the plugin's translation | a translate round |
 | `human_locked` | someone edited a value the plugin had exported | `ledger.py adopt`, or an accepted audit proposal |
-| `escalated` | still failing after `max_rounds` | a person; it stays untranslated meanwhile |
+| `escalated` | still failing after `max_rounds` | a raised `max_rounds` (sync returns it to `pending`), or a person; it stays untranslated meanwhile |
 
 Each locale has its own ledger file, so per-locale loops can run in parallel without touching each
 other's state; `ledger.py sync` (all locales) and canon changes run in the main session.
@@ -18,6 +18,13 @@ other's state; `ledger.py sync` (all locales) and canon changes run in the main 
 `human_locked` messages a changed source, context or style is only **reported**; the value is
 kept. A message still waiting for a translation that suddenly has one in the project (a person
 translated it meanwhile) becomes `existing`.
+
+An `escalated` message whose `rounds` is below the current `max_rounds` returns to `pending`,
+so raising the limit in `localize.json` gives the hard messages more rounds. Sync adds a note
+naming the old and new limits (for an older escalation that never stored its limit, the note
+says so) and reports the message in `notes`. The failed candidate stays, so the next translate round carries
+its problems; a review proposal kept at the old limit moves into that note. Messages at or above
+the limit stay escalated.
 
 Every candidate records the source, context and style it was made and reviewed against; when
 any of them changes, sync clears the candidate.

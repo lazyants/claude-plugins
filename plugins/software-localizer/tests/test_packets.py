@@ -845,6 +845,29 @@ def test_accept_translate_escalates_at_max_rounds(work_root):
     assert result["escalated"] == ["a"]
     ledger_data = ledger_mod.load(work_root)
     assert ledger_data["locales"]["de"]["a"]["state"] == "escalated"
+    assert ledger_data["locales"]["de"]["a"]["notes"][-1]["max_rounds"] == 1
+
+
+def test_raised_max_rounds_returns_an_escalated_message_to_translation(work_root):
+    """#1052: after `ledger.py sync` under a raised `max_rounds`, the next
+    translate build selects the message again and its fix round carries the
+    failed value and its problems."""
+    cfg = make_cfg(max_rounds=1)
+    msg = make_message("a", "Hello {name}")
+    msgs = make_messages([msg])
+    run_dir = build_one_batch(work_root, cfg, msgs, {"de": {"a": make_entry("pending")}}, "translate", "de")
+    packets.do_accept(work_root, run_dir, write_output(run_dir, {"translations": {"a": "Hallo"}}))
+    assert packets.select_translate(ledger_mod.load(work_root), "de") == []
+
+    def no_parse(items):
+        raise AssertionError(f"sync should not need the adapter here; items={items!r}")
+
+    ledger_mod.sync(work_root, make_cfg(max_rounds=2), msgs, no_parse, canon_mod.load_lock(work_root))
+    ledger_data = ledger_mod.load(work_root)
+    assert packets.select_translate(ledger_data, "de") == ["a"]
+    item = packets.build_translate_item(msg, "de", ledger_data["locales"]["de"]["a"])
+    assert item["previous"] == "Hallo"
+    assert item["problems"]
 
 
 def test_accept_translate_plural_single_target_label_succeeds(work_root):

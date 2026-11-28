@@ -930,7 +930,7 @@ def _canon_import_shape(cand: dict, msg_id: str, locale: str) -> dict:
 def _maybe_escalate(ledger_data: dict, cfg: dict, locale: str, msg_id: str, problems: list) -> bool:
     entry = ledger_mod.locale_entries(ledger_data, locale).get(msg_id, {})
     if entry.get("rounds", 0) >= cfg["max_rounds"]:
-        ledger_mod.mark_escalated(ledger_data, locale, msg_id, problems)
+        ledger_mod.mark_escalated(ledger_data, locale, msg_id, problems, max_rounds=cfg["max_rounds"])
         return True
     return False
 
