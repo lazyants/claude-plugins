@@ -248,6 +248,21 @@ Review turns later propose new candidates (each review batch writes
 Nothing a model proposes takes effect until a person approves it — an unapproved entry,
 do-not-translate entries included, stays out of `canon.lock.json`.
 
+To drop an unapproved entry that is not a term (a message placeholder such as `:attribute`, an
+engineering note copied from a catalog comment, a bare word whose occurrences mean different
+things), show the operator the entry and run only the removal they confirm:
+
+```bash
+python3 S/canon.py remove --root R --entry ID --reason "…" --by "<operator>"
+```
+
+It refuses an entry with an approved translation and an approved do-not-translate entry. It
+records the entry, its usage-research records, who and why in `canon.history.json`, then deletes
+the entry and those records. A later import can propose the same candidate again; check the
+history before approving it. Run it with locale workers stopped and no `research` packet waiting
+for `accept`, which would write the record back. See
+[removed entries](references/state.md#removed-entries).
+
 Already-reviewed concept groups and scope notes can also be carried into audit packets using
 the optional `canon.json` `groups` list ([approved audit context](references/state.md#approved-audit-context)).
 Reuse explicit membership and approved occurrences; do not infer new relations. This is

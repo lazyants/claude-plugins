@@ -2,6 +2,19 @@
 
 All notable changes to `lazyants/claude-plugins` are documented here, with one exception: **`literary-translator` keeps its own changelog at [`plugins/literary-translator/CHANGELOG.md`](plugins/literary-translator/CHANGELOG.md)** — its releases after 1.1.0, and its Known limitations, live there, and the `[literary-translator 1.1.0]` entry below is frozen rather than continued. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning is per-plugin, not repo-wide.
 
+## [software-localizer 0.9.0] — 2026-11-28
+
+### Added
+
+- `canon.py remove --entry ID --reason "…" --by "<operator>"` deletes an unapproved canon entry,
+  such as a message placeholder or an engineering note that a canon turn imported as a term
+  (#1050). It appends a `remove` event to `canon.history.json` with the whole entry, who and why.
+  Before, the only route was a hand edit of `canon.json` that left no record.
+- An entry with an approved translation, and an approved do-not-translate entry, are refused, and
+  every refusal writes nothing. The entry's usage-research records are kept in the event and
+  deleted with it, so a later candidate given the same id starts without the old evidence.
+- `import` does not read removals: a later turn can propose the same candidate again.
+
 ## [software-localizer 0.8.1] — 2026-11-28
 
 ### Fixed
