@@ -515,7 +515,8 @@ def _reserialized(directory, packet):
 
 
 @pytest.mark.parametrize("mutation", [
-    "value", "reserialized", "instructions", "second_prompt", "resumed", "forked", "tool", "sandbox",
+    "value", "reserialized", "instructions", "second_prompt", "second_turn_context", "second_task_started",
+    "forked", "tool", "sandbox",
     "source", "unfinished", "commentary", "completion_answer", "final_answer", "output", "hook", "user_item",
     "hook_kind", "hook_prompt", "client_setting",
 ])
@@ -539,10 +540,11 @@ def test_codex_actual_input_freshness_tools_and_answer_are_enforced(work_root, m
                         and r["payload"].get("internal_chat_message_metadata_passthrough", {})
                         .get("content_item_kinds") == ["user.text"])
             rows.insert(rows.index(user), copy.deepcopy(user))
-        elif mutation == "resumed":
-            started = next(r for r in rows if r["type"] == "event_msg" and r["payload"]["type"] == "task_started")
-            context = next(r for r in rows if r["type"] == "turn_context")
-            rows[1:1] = [copy.deepcopy(started), copy.deepcopy(context)]
+        elif mutation == "second_turn_context":
+            rows.insert(1, copy.deepcopy(next(r for r in rows if r["type"] == "turn_context")))
+        elif mutation == "second_task_started":
+            rows.insert(1, copy.deepcopy(next(r for r in rows if r["type"] == "event_msg"
+                                              and r["payload"]["type"] == "task_started")))
         elif mutation == "forked":
             meta["forked_from_id"] = "translating-session"
             meta["history_base"] = {"thread_id": "translating-session", "end_ordinal_exclusive": 20}

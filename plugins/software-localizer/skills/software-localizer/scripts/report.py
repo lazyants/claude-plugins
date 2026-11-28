@@ -414,7 +414,7 @@ def build_report(root: Path, locale: str) -> str:
              "## Summary", ""]
     for state in sorted(counts):
         lines.append(f"- {state}: {counts[state]}")
-    codex_reviewed = sum(1 for _, entry, _ in exported + ready if _codex_reviewer(entry))
+    codex_reviewed = sum(1 for _, entry, message in exported + ready if message is not None and _codex_reviewer(entry))
     if codex_reviewed:
         lines.append(f"- reviewed by Codex: {codex_reviewed} (marked per value below)")
     lines.append("")
