@@ -1,10 +1,11 @@
-# Claude packet handoff
+# Packet handoff
 
 `packet.json` records the intended input. It does not prove what a child received.
 For canon, research, research verification, audit and review, `packets.py accept`
 requires a receipt from the actual native Claude CLI session or synchronous
 `Agent` call. Both check the complete original instructions and the decoded model view
-of the packet.
+of the packet. A review may instead come from a fresh `codex exec` session when the
+operator sets `"reviewer": "codex"` ([Codex review handoff](#codex-review-handoff)).
 
 ## What the child reads
 
@@ -108,6 +109,50 @@ Acceptance replays the evidence checks and checks all receipt bindings before
 writing any ledger, canon candidates or research. It consumes those verified
 packet/output objects rather than rereading an unchecked answer.
 
+## Codex review handoff
+
+Claude is the default reviewer. An operator who decides Codex review is enough for the content,
+or whose Claude review turns keep being stopped, sets `"reviewer": "codex"` in `localize.json`.
+Only `review` packets accept a Codex receipt; canon, research, research verification and audit
+stay Claude-only. A Claude receipt is still accepted for a review under either setting, so Codex
+can take just the batches Claude cannot finish.
+
+Run each review batch in a fresh, read-only session that keeps the project's agent instructions
+out, as for translation, then capture and accept:
+
+```bash
+codex exec --disable hooks --disable memories -s read-only --skip-git-repo-check \
+  -c project_doc_max_bytes=0 -C <batch-dir> -o <batch-dir>/review.out.json \
+  - < <batch-dir>/prompt.md > <batch-dir>/codex.log 2>&1
+grep -m1 'session id:' <batch-dir>/codex.log
+find "${CODEX_HOME:-$HOME/.codex}/sessions" -name 'rollout-*-<session-id>.jsonl'
+python3 S/packet_handoff.py --run <batch-dir> --output <batch-dir>/review.out.json \
+  --transcript <rollout.jsonl> --codex
+python3 S/packets.py accept --root R --run <batch-dir> --output <batch-dir>/review.out.json
+```
+
+`--disable hooks` keeps the profile's hooks (a plugin's session-start note, for example) from
+adding text to the turn, which the capture would refuse. `--disable memories` keeps notes from
+the profile's other sessions out of the review. Do not pass `--ephemeral`: it writes no rollout,
+and without one there is no receipt. Do not resume or fork a session, and never review in the
+session that translated.
+
+The capture reads the session's own rollout JSONL and keeps every row as the attempt's evidence;
+acceptance replays all checks on those rows. It requires one `codex exec` session that is not a
+fork, with exactly one completed turn, the read-only sandbox, no tool call or web search, and no
+content added by a hook. The session's one user prompt and its user-message event must equal
+`prompt.md` exactly; a re-serialized packet is refused. The final answer (phase
+`final_answer`), the turn's last agent message and the `-o` file must hold the same JSON. The
+receipt binds the session id, model, reasoning effort, CLI version and a digest of all rows.
+Codex's own record of a reasoning setting is not a tool call. The attempt directory keeps the
+whole session log, including the instructions Codex adds itself; keep it out of anything you
+share.
+
+Each accepted review verdict records its `reviewer` (route, model and session id; Claude routes
+too), and `report.py` marks every exported or ready-to-export value Codex reviewed. As with the Claude routes, the receipt
+covers the prompt, not the instructions Codex adds itself (its base instructions, memories,
+skills or a global `AGENTS.md`). It proves input transport, not that the review is right.
+
 ## Failed attempts and scope
 
 Each capture keeps an independent `handoffs/<attempt>/` with the original packet,
@@ -139,8 +184,8 @@ not establish linguistic correctness, source truth, research completeness or
 product improvement. The separate schema, value, research and project checks
 still apply.
 
-Codex translation still receives `prompt.md` directly on stdin; it produces an
-unreviewed candidate, not a verdict. This native-Claude receipt adapter does not
-claim to attest that Codex request. Its candidate requires the guarded Claude
-review before export. Adapter coverage uses its own file-reading turn and
+Codex translation still receives `prompt.md` directly on stdin, with no receipt; it
+produces an unreviewed candidate, not a verdict. That candidate requires a guarded
+review before export: a Claude review, or a captured Codex review when the operator
+chose Codex. Adapter coverage uses its own file-reading turn and
 acceptance contract and is outside this packet protocol.

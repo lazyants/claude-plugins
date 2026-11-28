@@ -2,6 +2,26 @@
 
 All notable changes to `lazyants/claude-plugins` are documented here, with one exception: **`literary-translator` keeps its own changelog at [`plugins/literary-translator/CHANGELOG.md`](plugins/literary-translator/CHANGELOG.md)** — its releases after 1.1.0, and its Known limitations, live there, and the `[literary-translator 1.1.0]` entry below is frozen rather than continued. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning is per-plugin, not repo-wide.
 
+## [software-localizer 0.10.0] — 2026-11-28
+
+### Added
+
+- An operator can choose Codex as the reviewer (#1056): `"reviewer": "codex"` in
+  `localize.json` (the default stays `"claude"`). A review batch then runs in a fresh read-only
+  `codex exec` session on the same `prompt.md`, and `packet_handoff.py --codex` captures a
+  receipt from that session's own rollout log. Before, `packets.py accept` took a review only
+  with a Claude receipt, so an operator whose Claude review turns kept being stopped by Claude's
+  output safety check had no fallback reviewer.
+- The Codex receipt requires one fresh, non-forked session with exactly one completed turn, the
+  read-only sandbox, no tool call or web search and no hook-added content. Its prompt must equal
+  `prompt.md` exactly, and the final answer, the turn's last message and the `-o` file must hold
+  the same JSON. Acceptance replays every check on the session's rows.
+- A Claude receipt is still accepted for a review under either setting, so Codex can take only the
+  batches Claude cannot finish. Canon, research, research verification and audit stay Claude-only.
+- Each accepted review verdict records its `reviewer` (route, model, session id), and
+  `report.py` marks every exported or ready-to-export value Codex reviewed and counts them in its
+  summary. The documented command runs Codex with `--disable hooks` and `--disable memories`.
+
 ## [software-localizer 0.9.0] — 2026-11-28
 
 ### Added

@@ -38,7 +38,10 @@ ADAPTER_CHECK_RESULT = "runs/_adapter_check.json"
 # `load_config` fills each of these in when `localize.json` leaves it absent
 # or `null`; `scaffold.py` seeds a fresh `localize.json` with the same
 # values. Lists are copied at each use site, never shared.
-CONFIG_DEFAULTS = {"batch_size": 40, "max_rounds": 3, "adapter_timeout_s": 300, "allow_identical": []}
+CONFIG_DEFAULTS = {"batch_size": 40, "max_rounds": 3, "adapter_timeout_s": 300, "allow_identical": [],
+                   "reviewer": "claude"}
+# Who may answer a review packet: Claude always; Codex only when the operator chose it.
+REVIEWERS = ("claude", "codex")
 
 
 def emit(obj: dict) -> None:
@@ -473,6 +476,11 @@ def validate_config(cfg, root) -> list:
         if not isinstance(allow_identical, list) or not all(isinstance(a, str) for a in allow_identical):
             problems.append({"field": "allow_identical", "message": "allow_identical must be a list of strings"})
 
+    # reviewer: optional; who answers review packets ("claude" when absent).
+    reviewer = cfg.get("reviewer")
+    if reviewer is not None and not _is_choose(reviewer) and reviewer not in REVIEWERS:
+        problems.append({"field": "reviewer", "message": 'reviewer must be "claude" or "codex"'})
+
     # research: optional operator hints for the usage-research turns (the
     # field the product is in, reference sites per target locale). Never
     # hashed, so it is checked for shape only.
@@ -512,8 +520,8 @@ def load_config(root) -> dict:
     straight, with no resolution of its own, so it targets the same
     directory regardless of the process's current working directory.
 
-    `batch_size`, `max_rounds`, `adapter_timeout_s` and `allow_identical`
-    are optional in `localize.json` (`validate_config` accepts them absent
+    `batch_size`, `max_rounds`, `adapter_timeout_s`, `allow_identical` and
+    `reviewer` are optional in `localize.json` (`validate_config` accepts them absent
     or explicitly `null`); this is where `CONFIG_DEFAULTS` is filled in, so
     every downstream consumer can index them directly instead of each
     repeating its own fallback."""

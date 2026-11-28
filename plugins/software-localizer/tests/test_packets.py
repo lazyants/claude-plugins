@@ -1293,6 +1293,7 @@ def test_accept_review_fail_without_proposal_honors_round_limit(work_root, state
     assert entry["candidate"] == {**candidate, "verdict": {
         "value_sha256": candidate["value_sha256"], "verdict": "fail",
         "issues": issues, "run": result["run"],
+        "reviewer": {"route": "claude-agent", "model": None, "session_id": "synthetic-session"},
     }}
     assert packets.select_translate(ledger_data, "de") == ([] if exhausted else ["a"])
     assert packets.select_review(ledger_data, "de") == []

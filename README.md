@@ -13,7 +13,7 @@ Public plugins for [Claude Code](https://claude.com/claude-code). Choose a plugi
 | [`enduser-handbook`](#enduser-handbook--v1190) | 1.19.0 | Write and maintain a user handbook with screenshots from the running app. |
 | [`literary-translator`](#literary-translator--v12221) | 1.222.1 | Translate books with a shared glossary, review, and resumable work. |
 | [`multi-profile-plugins`](#multi-profile-plugins--v161) | 1.6.1 | Diagnose Claude/Codex profile isolation and report usage limits across accounts. |
-| [`software-localizer`](#software-localizer--v090) | 0.9.0 | Translate application strings or audit existing translations. |
+| [`software-localizer`](#software-localizer--v0100) | 0.10.0 | Translate application strings or audit existing translations. |
 
 ## Install / update / uninstall
 
@@ -87,7 +87,7 @@ Diagnoses shared plugin stores and configuration paths that cross profile bounda
 
 [Profiles, diagnostics, and usage reports](docs/plugin-guide.md#multi-profile-plugins)
 
-## `software-localizer` — v0.9.0
+## `software-localizer` — v0.10.0
 
 Ask: “Translate this app into German,” or “Audit our German translation.”
 
@@ -102,6 +102,8 @@ Raising `max_rounds` gives escalated messages more rounds: the next ledger sync 
 Translate, review and audit prompts carry each canon entry with only the batch's locale and messages, so a canon that serves many locales no longer fills most of every prompt.
 
 An operator can remove an unapproved canon candidate that is not a term, such as a message placeholder; the history records the entry, who and why.
+
+An operator can choose Codex as the reviewer, for example when Claude review turns keep being stopped. A Codex review is accepted only with a receipt from its own fresh, read-only, tool-free session, and the report marks the exported and ready values Codex reviewed.
 
 [Setup and supported scope](plugins/software-localizer/README.md)
 

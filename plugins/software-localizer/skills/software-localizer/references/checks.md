@@ -109,7 +109,7 @@ it were the complete translation: the surrounding translation may supply the bra
 Plural messages remain subject to the per-candidate checks above, without this
 whole-label inference. Meaning, inflection and other canon usage remain review work.
 
-## The review turn (Claude) — what scripts cannot see
+## The review turn — what scripts cannot see
 
 Meaning in context; whether approved canon terms and UI labels are used (in any correct
 inflection — an exact-match script would both miss violations and flag correct text); formality

@@ -1,7 +1,8 @@
 """Build and accept model-turn packets: translate, review, audit, canon,
 research, research_verify.
 Every packet is a frozen intended input; native Claude turns also require a
-receipt from the actual Agent request/result before acceptance. A turn is
+receipt from the actual Agent request/result before acceptance (a review the
+operator assigned to Codex, a receipt from its codex exec session). A turn is
 validated against that snapshot, never against a possibly-changed
 `messages.json` or `canon.json` read again later.
 
@@ -1054,8 +1055,9 @@ def _valid_verdict_shape(verdict: dict, is_plural: bool) -> bool:
 
 
 def accept_review(root: Path, cfg: dict, packet: dict, output: dict, ledger_data: dict,
-                  batch_name: str, run_dir: Path) -> dict:
-    return _accept_review_or_audit(root, cfg, packet, output, ledger_data, batch_name, run_dir, kind="review")
+                  batch_name: str, run_dir: Path, reviewer: dict) -> dict:
+    return _accept_review_or_audit(root, cfg, packet, output, ledger_data, batch_name, run_dir, kind="review",
+                                   reviewer=reviewer)
 
 
 def accept_audit(root: Path, cfg: dict, packet: dict, output: dict, ledger_data: dict,
@@ -1064,7 +1066,7 @@ def accept_audit(root: Path, cfg: dict, packet: dict, output: dict, ledger_data:
 
 
 def _accept_review_or_audit(root: Path, cfg: dict, packet: dict, output: dict, ledger_data: dict,
-                             batch_name: str, run_dir: Path, kind: str) -> dict:
+                             batch_name: str, run_dir: Path, kind: str, reviewer: dict | None = None) -> dict:
     locale = packet["locale"]
     items = {it["id"]: it for it in packet["items"]}
     verdicts = output.get("verdicts")
@@ -1149,6 +1151,9 @@ def _accept_review_or_audit(root: Path, cfg: dict, packet: dict, output: dict, l
             "issues": verdict.get("issues", []),
             "run": batch_name,
         }
+        if reviewer is not None:
+            # Which receipt route produced this verdict: Claude Agent or CLI, or Codex.
+            run_verdict["reviewer"] = dict(reviewer)
 
         if kind == "audit":
             snapshot = _audit_item_snapshot(packet, item)
@@ -1340,10 +1345,15 @@ def do_accept(root: Path, run_dir: Path, output_path: Path) -> dict:
     packet = lz_common.read_json(run_dir / "packet.json", "packet.json")
     output = lz_common.read_json(output_path, "accept output")
     kind = packet.get("kind")
+    bindings = None
     if kind in packet_handoff.GUARDED_KINDS:
-        packet, output = packet_handoff.verify(run_dir, output_path)
+        packet, output, bindings = packet_handoff.verify(run_dir, output_path)
     batch_name = packet.get("batch", run_dir.name)
     cfg = lz_common.load_config(root)
+    if bindings and bindings.get("transport") == "codex-exec" and cfg["reviewer"] != "codex":
+        # A Claude receipt is always accepted; a Codex one only when the operator chose Codex.
+        lz_common.fail('this review answer came from Codex; set "reviewer": "codex" in localize.json '
+                       "to accept Codex reviews", lz_common.EXIT_FAIL, run=str(run_dir))
     lz_common.require_accepted_adapter(root, cfg)
     if packet.get("note_revisions") and output.get("note_revisions") != packet["note_revisions"]:
         lz_common.fail("answer must echo this packet's note_revisions; run a fresh turn", lz_common.EXIT_FAIL)
@@ -1387,7 +1397,9 @@ def do_accept(root: Path, run_dir: Path, output_path: Path) -> dict:
     if kind == "translate":
         result = accept_translate(root, cfg, packet, output, ledger_data, batch_name)
     elif kind == "review":
-        result = accept_review(root, cfg, packet, output, ledger_data, batch_name, run_dir)
+        reviewer = {"route": bindings["transport"], "model": bindings.get("model"),
+                    "session_id": bindings.get("session_id")}
+        result = accept_review(root, cfg, packet, output, ledger_data, batch_name, run_dir, reviewer=reviewer)
     else:
         result = accept_audit(root, cfg, packet, output, ledger_data, batch_name, run_dir)
     # Scoped to this packet's own locale: ledger.py stores one file per
