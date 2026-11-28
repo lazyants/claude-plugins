@@ -360,7 +360,7 @@ def sync(root, cfg: dict, messages: dict, parse_fn: Callable[[list], dict], cano
         new_style_sha = style_sha256(cfg, locale)
         counts = {
             "new": 0, "existing_from_pending": 0, "human_locked": 0, "stale": 0,
-            "notes": 0, "candidates_cleared": 0, "gone": 0, "context_rechecked": 0,
+            "notes": 0, "candidates_cleared": 0, "gone": 0, "context_rechecked": 0, "reopened": 0,
         }
         seen_ids: set = set()
 
@@ -426,8 +426,13 @@ def sync(root, cfg: dict, messages: dict, parse_fn: Callable[[list], dict], cano
                         "locale": locale, "id": msg_id, "message": message, "value": target_value,
                     })
                     counts["context_rechecked"] += 1
-            # else: state in (pending, stale, escalated) with no drift into
-            # "existing" this round -- nothing else to do here.
+            elif state == "escalated" and entry.get("rounds", 0) < cfg["max_rounds"]:
+                # The operator raised `max_rounds` after the escalation report.
+                note_text = _reopen_escalated(entry, cfg["max_rounds"])
+                report["notes"].append({"locale": locale, "id": msg_id, "note": note_text})
+                counts["reopened"] += 1
+            # else: pending or stale, or escalated still at its limit, with no
+            # drift into "existing" this round -- nothing else to do here.
 
             entry["source_sha256"] = new_source_sha
             entry["context_sha256"] = new_context_sha
@@ -451,6 +456,30 @@ def sync(root, cfg: dict, messages: dict, parse_fn: Callable[[list], dict], cano
 
     save(root, ledger, locales=list(target_locales))
     return report
+
+
+def _reopen_escalated(entry: dict, max_rounds: int) -> str:
+    """Return an escalated entry to `pending` under a raised `max_rounds`.
+
+    The failed candidate stays, so the next translate round carries its
+    problems. A proposal kept at the old limit moves into the note: left on
+    the entry, a later escalation through a failed translate check would be
+    reported with it as if that round had kept it."""
+    rounds = entry.get("rounds", 0)
+    escalations = [n for n in entry.get("notes", []) if n.get("note") == "escalated"]
+    before = escalations[-1].get("max_rounds") if escalations else None
+    if before is None:
+        text = (f"reopened: max_rounds is now {max_rounds}, {rounds} rounds used; "
+                "the limit at escalation was not recorded")
+    else:
+        text = f"reopened: max_rounds raised from {before} to {max_rounds}, {rounds} rounds used"
+    note = {"at": lz_common.now_iso(), "note": text}
+    proposal = entry.pop("review_proposal", None)
+    if proposal is not None:
+        note["review_proposal"] = proposal
+    entry["state"] = "pending"
+    entry.setdefault("notes", []).append(note)
+    return text
 
 
 def _apply_context_rechecks(
@@ -547,12 +576,15 @@ def record_verdict(ledger: dict, locale: str, msg_id: str, verdict: dict) -> Non
     candidate["verdict"] = dict(verdict)
 
 
-def mark_escalated(ledger: dict, locale: str, msg_id: str, problems) -> None:
+def mark_escalated(ledger: dict, locale: str, msg_id: str, problems, max_rounds: int | None = None) -> None:
+    """`max_rounds` is the limit this escalation reached; sync names it when
+    a raised limit reopens the entry."""
     entry = ledger["locales"][locale][msg_id]
     entry["state"] = "escalated"
-    entry.setdefault("notes", []).append({
-        "at": lz_common.now_iso(), "note": "escalated", "problems": problems,
-    })
+    note = {"at": lz_common.now_iso(), "note": "escalated", "problems": problems}
+    if max_rounds is not None:
+        note["max_rounds"] = max_rounds
+    entry.setdefault("notes", []).append(note)
 
 
 def locale_entries(ledger_data: dict, locale: str) -> dict:
