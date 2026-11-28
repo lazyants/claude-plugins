@@ -405,3 +405,35 @@ def test_report_research_rows_are_sorted_by_entry_id(work_root):
     })
     section = research_section(work_root)
     assert section.index("`t-account`") < section.index("`t-tree`")
+
+
+def _reviewed_candidate(value, reviewer):
+    candidate = make_candidate(value)
+    candidate["verdict"] = {"value_sha256": candidate["value_sha256"], "verdict": "pass", "issues": [],
+                            "run": "x", "reviewer": reviewer}
+    return candidate
+
+
+def test_report_marks_codex_reviewed_values_and_counts_them(work_root):
+    codex = {"route": "codex-exec", "model": "synthetic-model", "session_id": "s-1"}
+    claude = {"route": "claude-cli", "model": None, "session_id": "s-2"}
+    msgs = make_messages([make_message(i, "Hello") for i in ("a", "b", "c")])
+    setup_workspace(work_root, make_cfg(), msgs, {"de": {
+        "a": make_entry("translated", candidate=_reviewed_candidate("Hallo", codex)),
+        "b": make_entry("pending", candidate=_reviewed_candidate("Hallo b", codex)),
+        "c": make_entry("translated", candidate=_reviewed_candidate("Hallo c", claude)),
+    }})
+    text = report.build_report(work_root, "de")
+    assert "- reviewed by Codex: 2 (marked per value below)" in text
+    exported = text.split("## Exported")[1].split("## Adopted")[0]
+    ready = text.split("## Ready to export")[1].split("## Still needs translation")[0]
+    assert exported.count("  - reviewed by: Codex (synthetic-model)") == 1
+    assert ready.count("  - reviewed by: Codex (synthetic-model)") == 1
+    row_c = exported.split("`c`")[1]
+    assert "reviewed by" not in row_c
+
+
+def test_report_without_codex_reviews_has_no_reviewer_lines(work_root):
+    msgs = make_messages([make_message("a", "Hello")])
+    setup_workspace(work_root, make_cfg(), msgs, {"de": {"a": make_entry("translated", candidate=make_candidate("Hallo"))}})
+    assert "reviewed by" not in report.build_report(work_root, "de")

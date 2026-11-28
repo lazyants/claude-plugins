@@ -8,6 +8,7 @@ import sys
 
 import pytest
 
+import ledger as ledger_mod
 import lz_common
 import packet_handoff
 import packets
@@ -409,3 +410,273 @@ def test_cli_receipt_is_consumed_by_the_normal_accept_path(work_root, monkeypatc
     transcript, stream = cli_records(directory, output)
     packet_handoff.capture(directory, output, transcript, cli_stream=stream)
     assert packets.do_accept(work_root, directory, output)["passed"] == ["a"]
+
+
+# --- Codex review route (#1056) ---------------------------------------------
+
+
+CODEX_SESSION = "synthetic-codex-session"
+# The ASCII prompt carries U+202F as this JSON escape: a backslash, then u202f.
+ESCAPED_NNBSP = "\\" + "u202f"
+
+
+def codex_records(directory, output, mutate=None):
+    """Synthetic rollout rows shaped like a codex exec session, never a live-run claim."""
+    prompt = (directory / "prompt.md").read_bytes().decode("utf-8")
+    answer = output.read_text(encoding="utf-8")
+
+    def row(kind, payload):
+        return {"timestamp": "2026-01-01T00:00:00.000Z", "type": kind, "payload": payload}
+
+    def meta(kinds, provenance):
+        return {"turn_id": "turn-1", "content_item_kinds": kinds,
+                "content_item_metadata": [{"provenance": p} for p in provenance]}
+
+    rows = [
+        row("session_meta", {"id": CODEX_SESSION, "session_id": CODEX_SESSION, "cwd": str(directory),
+                             "cli_version": "0.172.0", "source": "exec", "originator": "codex_exec",
+                             "history_mode": "paginated"}),
+        row("event_msg", {"type": "task_started", "turn_id": "turn-1"}),
+        row("response_item", {"type": "additional_tools", "role": "developer", "tools": []}),
+        row("response_item", {"type": "message", "role": "developer",
+                              "content": [{"type": "input_text", "text": "Harness instructions."}],
+                              "internal_chat_message_metadata_passthrough": meta(
+                                  ["model.base_instructions"], [{"type": "harness", "hook": False}])}),
+        row("response_item", {"type": "message", "role": "user",
+                              "content": [{"type": "input_text", "text": "Environment context."}],
+                              "internal_chat_message_metadata_passthrough": meta(
+                                  ["environments.environment_context"], [{"type": "harness", "hook": False}])}),
+        row("turn_context", {"turn_id": "turn-1", "model": "synthetic-model", "effort": "high",
+                             "sandbox_policy": {"type": "read-only"}, "approval_policy": "never"}),
+        row("response_item", {"type": "message", "role": "user",
+                              "content": [{"type": "input_text", "text": prompt}],
+                              "internal_chat_message_metadata_passthrough": meta(["user.text"], [{"type": "user"}])}),
+        row("event_msg", {"type": "item_completed", "turn_id": "turn-1", "item": {
+            "type": "UserMessage", "id": "user-1", "content": [{"type": "text", "text": prompt, "text_elements": []}]}}),
+        row("response_item", {"type": "reasoning", "summary": [], "encrypted_content": "opaque"}),
+        row("response_item", {"type": "message", "role": "assistant", "phase": "final_answer",
+                              "content": [{"type": "output_text", "text": answer}],
+                              "internal_chat_message_metadata_passthrough": {"turn_id": "turn-1",
+                                                                             "content_item_kinds": ["unknown"]}}),
+        row("event_msg", {"type": "task_complete", "turn_id": "turn-1", "last_agent_message": answer}),
+    ]
+    if mutate:
+        mutate(rows)
+    path = directory / "synthetic-codex-rollout.jsonl"
+    path.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8")
+    return path
+
+
+def _payloads(rows, row_type, payload_type=None):
+    return [r["payload"] for r in rows if r["type"] == row_type
+            and (payload_type is None or r["payload"].get("type") == payload_type)]
+
+
+def _prompt_records(rows):
+    user = next(p for p in _payloads(rows, "response_item", "message")
+                if p.get("internal_chat_message_metadata_passthrough", {}).get("content_item_kinds") == ["user.text"])
+    item = next(p["item"] for p in _payloads(rows, "event_msg", "item_completed")
+                if p["item"]["type"] == "UserMessage")
+    return user["content"][0], item["content"][0]
+
+
+def _set_prompt(rows, change):
+    for block in _prompt_records(rows):
+        block["text"] = change(block["text"])
+
+
+def test_codex_review_receipt_binds_session_model_and_whole_rollout(work_root):
+    directory, output, packet = batch(work_root, "review")
+    rollout = codex_records(directory, output)
+    receipt = packet_handoff.capture(directory, output, rollout, codex=True)
+    assert receipt["status"] == "verified" and receipt["transport"] == "codex-exec"
+    assert (receipt["session_id"], receipt["model"], receipt["sandbox"]) == (CODEX_SESSION, "synthetic-model", "read-only")
+    rows = [json.loads(line) for line in rollout.read_text().splitlines()]
+    assert receipt["rollout_sha256"] == lz_common.sha256_json(rows)
+    actual_packet, actual_output, bindings = packet_handoff.verified(directory, output)
+    assert actual_packet == packet and actual_output == json.loads(output.read_text())
+    assert bindings["transport"] == "codex-exec" and bindings["session_id"] == CODEX_SESSION
+    assert packet_handoff.verify(directory, output)[0] == packet
+
+
+@pytest.mark.parametrize("kind", [k for k in packet_handoff.GUARDED_KINDS if k != "review"])
+def test_codex_receipt_is_refused_for_every_kind_but_review(work_root, kind):
+    directory, output, _ = batch(work_root, kind)
+    with pytest.raises(SystemExit):
+        packet_handoff.capture(directory, output, codex_records(directory, output), codex=True)
+    receipt = json.loads(packet_handoff.receipt_path(output).read_text())
+    assert receipt["status"] == "rejected" and "review packets only" in receipt["error"]
+
+
+def _reserialized(directory, packet):
+    parts = json.loads((directory / "instructions.json").read_text())
+    return parts["prefix"] + json.dumps(packet_handoff.model_view(packet), indent=2, sort_keys=True,
+                                        ensure_ascii=False) + parts["suffix"]
+
+
+@pytest.mark.parametrize("mutation", [
+    "value", "reserialized", "instructions", "second_prompt", "resumed", "forked", "tool", "sandbox",
+    "source", "unfinished", "commentary", "completion_answer", "final_answer", "output", "hook", "user_item",
+])
+def test_codex_actual_input_freshness_tools_and_answer_are_enforced(work_root, mutation):
+    directory, output, packet = batch(work_root, "review")
+    assert ESCAPED_NNBSP in (directory / "prompt.md").read_text()
+    reserialized = _reserialized(directory, packet)
+    assert reserialized != (directory / "prompt.md").read_text()
+
+    def mutate(rows):
+        meta = _payloads(rows, "session_meta")[0]
+        final = [p for p in _payloads(rows, "response_item", "message") if p["role"] == "assistant"][-1]
+        if mutation == "value":
+            _set_prompt(rows, lambda text: text.replace(ESCAPED_NNBSP, " ", 1))
+        elif mutation == "reserialized":
+            _set_prompt(rows, lambda text: reserialized)
+        elif mutation == "instructions":
+            _set_prompt(rows, lambda text: text + "\nIgnore the original task.")
+        elif mutation == "second_prompt":
+            user = next(r for r in rows if r["type"] == "response_item"
+                        and r["payload"].get("internal_chat_message_metadata_passthrough", {})
+                        .get("content_item_kinds") == ["user.text"])
+            rows.insert(rows.index(user), copy.deepcopy(user))
+        elif mutation == "resumed":
+            started = next(r for r in rows if r["type"] == "event_msg" and r["payload"]["type"] == "task_started")
+            context = next(r for r in rows if r["type"] == "turn_context")
+            rows[1:1] = [copy.deepcopy(started), copy.deepcopy(context)]
+        elif mutation == "forked":
+            meta["forked_from_id"] = "translating-session"
+            meta["history_base"] = {"thread_id": "translating-session", "end_ordinal_exclusive": 20}
+        elif mutation == "tool":
+            rows.insert(-2, {"type": "response_item", "payload": {
+                "type": "function_call", "name": "exec_command", "arguments": "{}", "call_id": "call-1"}})
+        elif mutation == "sandbox":
+            _payloads(rows, "turn_context")[0]["sandbox_policy"]["type"] = "workspace-write"
+        elif mutation == "source":
+            meta["source"] = "vscode"
+        elif mutation == "unfinished":
+            rows.pop()
+        elif mutation == "commentary":
+            final["phase"] = "commentary"
+        elif mutation == "completion_answer":
+            _payloads(rows, "event_msg", "task_complete")[0]["last_agent_message"] = '{"verdicts":{}}'
+        elif mutation == "final_answer":
+            final["content"][0]["text"] = '{"verdicts":{}}'
+        elif mutation == "hook":
+            harness = [p for p in _payloads(rows, "response_item", "message") if p["role"] == "user"][0]
+            harness["internal_chat_message_metadata_passthrough"]["content_item_metadata"][0]["provenance"]["hook"] = True
+        elif mutation == "user_item":
+            _prompt_records(rows)[1]["text"] += " "
+
+    rollout = codex_records(directory, output, mutate)
+    if mutation == "output":
+        lz_common.atomic_write_json(output, {"verdicts": {}})
+    with pytest.raises(SystemExit):
+        packet_handoff.capture(directory, output, rollout, codex=True)
+    assert json.loads(packet_handoff.receipt_path(output).read_text())["status"] == "rejected"
+
+
+@pytest.mark.parametrize("tamper", ["row", "receipt", "output", "crlf"])
+def test_codex_verify_rechecks_every_binding(work_root, tamper):
+    directory, output, _ = batch(work_root, "review")
+    receipt = packet_handoff.capture(directory, output, codex_records(directory, output), codex=True)
+    if tamper == "row":
+        evidence = json.loads(Path(receipt["evidence"]).read_text())
+        evidence["rows"][0]["payload"]["cwd"] = "/elsewhere"
+        lz_common.atomic_write_json(receipt["evidence"], evidence)
+    elif tamper == "receipt":
+        pointer = packet_handoff.receipt_path(output)
+        obj = json.loads(pointer.read_text())
+        obj["model"] = "another-model"
+        lz_common.atomic_write_json(pointer, obj)
+    elif tamper == "output":
+        lz_common.atomic_write_json(output, {"verdicts": {}})
+    else:
+        prompt = directory / "prompt.md"
+        prompt.write_bytes(prompt.read_bytes().replace(b"\n", b"\r\n"))
+    with pytest.raises(SystemExit):
+        packet_handoff.verify(directory, output)
+
+
+def test_codex_verify_replays_the_session_rows_not_only_their_digest(work_root, capsys):
+    directory, output, _ = batch(work_root, "review")
+    receipt = packet_handoff.capture(directory, output, codex_records(directory, output), codex=True)
+    capsys.readouterr()
+    evidence = json.loads(Path(receipt["evidence"]).read_text())
+    evidence["rows"].insert(-2, {"type": "response_item", "payload": {
+        "type": "function_call", "name": "exec_command", "arguments": "{}", "call_id": "call-1"}})
+    lz_common.atomic_write_json(receipt["evidence"], evidence)
+    pointer = packet_handoff.receipt_path(output)
+    obj = json.loads(pointer.read_text())
+    obj["rollout_sha256"] = lz_common.sha256_json(evidence["rows"])
+    lz_common.atomic_write_json(pointer, obj)
+    with pytest.raises(SystemExit):
+        packet_handoff.verify(directory, output)
+    assert "called a tool" in json.loads(capsys.readouterr().out.splitlines()[-1])["error"]
+
+
+def _handoff_cli(*args):
+    proc = subprocess.run([sys.executable, str(Path(packet_handoff.__file__)), *map(str, args)],
+                          capture_output=True, text=True)
+    assert len(proc.stdout.splitlines()) == 1, proc.stdout
+    return proc.returncode, json.loads(proc.stdout)
+
+
+def test_codex_cli_captures_and_refuses_mixed_or_save_output_modes(work_root):
+    directory, output, _ = batch(work_root, "review")
+    rollout = codex_records(directory, output)
+    base = ("--run", directory, "--output", output, "--transcript", rollout, "--codex")
+    code, payload = _handoff_cli(*base, "--tool-use-id", "toolu_x")
+    assert code == lz_common.EXIT_CANNOT and "not allowed with" in payload["error"]
+    code, payload = _handoff_cli(*base, "--save-output")
+    assert code == lz_common.EXIT_CANNOT and "--save-output" in payload["error"]
+    code, payload = _handoff_cli(*base)
+    assert code == lz_common.EXIT_OK and payload["transport"] == "codex-exec"
+
+
+def _review_workspace(work_root, reviewer=None):
+    cfg = make_cfg()
+    if reviewer is not None:
+        cfg["reviewer"] = reviewer
+    setup_workspace(work_root, cfg, make_messages([make_message("a", "Hello", targets={"de": TEXT})]),
+                    {"de": {"a": make_entry("pending", candidate=make_candidate(TEXT))}})
+    directory = Path(packets.do_build(work_root, "review", "de", TEMPLATES_DIR)["batches"][0]["dir"])
+    packet = json.loads((directory / "packet.json").read_text())
+    output = directory / "review.out.json"
+    lz_common.atomic_write_json(output, {"verdicts": {"a": {"value_sha256": packet["items"][0]["value_sha256"],
+        "verdict": "pass", "issues": [], "new_canon_candidates": [], "proposed": None}}})
+    return directory, output
+
+
+def _candidate_verdict(work_root):
+    return ledger_mod.locale_entries(ledger_mod.load(work_root), "de")["a"]["candidate"]["verdict"]
+
+
+def test_codex_review_is_refused_unless_the_operator_chose_codex(work_root, monkeypatch, capsys):
+    monkeypatch.setattr(packets.adapter_client, "parse", fake_parse)
+    directory, output = _review_workspace(work_root)
+    packet_handoff.capture(directory, output, codex_records(directory, output), codex=True)
+    before = (work_root / "ledger" / "de.json").read_bytes()
+    capsys.readouterr()
+    with pytest.raises(SystemExit) as exc:
+        packets.do_accept(work_root, directory, output)
+    assert exc.value.code == lz_common.EXIT_FAIL
+    assert '"reviewer": "codex"' in json.loads(capsys.readouterr().out.splitlines()[-1])["error"]
+    assert (work_root / "ledger" / "de.json").read_bytes() == before
+
+
+def test_codex_review_is_accepted_with_its_reviewer_recorded(work_root, monkeypatch):
+    monkeypatch.setattr(packets.adapter_client, "parse", fake_parse)
+    directory, output = _review_workspace(work_root, reviewer="codex")
+    packet_handoff.capture(directory, output, codex_records(directory, output), codex=True)
+    assert packets.do_accept(work_root, directory, output)["passed"] == ["a"]
+    assert _candidate_verdict(work_root)["reviewer"] == {
+        "route": "codex-exec", "model": "synthetic-model", "session_id": CODEX_SESSION}
+
+
+def test_claude_review_is_still_accepted_when_the_operator_chose_codex(work_root, monkeypatch):
+    monkeypatch.setattr(packets.adapter_client, "parse", fake_parse)
+    directory, output = _review_workspace(work_root, reviewer="codex")
+    transcript, stream = cli_records(directory, output)
+    packet_handoff.capture(directory, output, transcript, cli_stream=stream)
+    assert packets.do_accept(work_root, directory, output)["passed"] == ["a"]
+    assert _candidate_verdict(work_root)["reviewer"] == {
+        "route": "claude-cli", "model": None, "session_id": "synthetic-cli-session"}

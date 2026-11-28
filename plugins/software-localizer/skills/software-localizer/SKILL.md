@@ -4,8 +4,9 @@ description: >
   Translate a software project's user-interface strings into another language, or audit the
   translation it already has, with literary-translator's discipline: a canon and glossary
   decided once so every term and UI label is named the same way everywhere, translation in
-  small batches (codex) through script checks and a Claude review, a resumable ledger that never
-  overwrites a person's edit, and a report for a native speaker. How strings are collected from
+  small batches (codex) through script checks and a Claude review (or Codex, if the operator
+  chooses), a resumable ledger that never overwrites a person's edit, and a report for a native
+  speaker. How strings are collected from
   the project and exported back is a per-project adapter written when the skill is used,
   accepted only after mechanical round-trip and coverage checks. Use when the user says
   "localize this project", "translate the app into German", "check our Russian translation",
@@ -49,6 +50,8 @@ CLI child with the packaged web-only agent. Prefer CLI stdin when host hooks
 rewrite Agent prompts. Capture a receipt from the actual session and returned
 result before `packets.py accept`. The parent does all file operations;
 research children have only web tools.
+A review may come from a fresh read-only `codex exec` session instead when
+`localize.json` sets `"reviewer": "codex"`; capture its receipt with `--codex`.
 Follow [packet handoff](references/packet-handoff.md) for the executable commands,
 supported log format and failed-attempt recovery. A packet file or value hash
 alone does not prove what the worker saw.
@@ -84,7 +87,8 @@ python3 S/scaffold.py --root R
 # fill R/localize.json with the operator: project_root (".." for R = <project>/localization),
 # source_locale, target_locales,
 # style per target locale (formality: "Sie" / "вы" / "vous"… and short notes),
-# adapter.argv (set in step 2), allow_identical (ids that may stay untranslated)
+# adapter.argv (set in step 2), allow_identical (ids that may stay untranslated),
+# reviewer ("claude", the default, or "codex" if the operator chooses Codex review)
 ```
 
 Ask the operator which strings are in scope (UI only? emails? docs?) and where they live.
@@ -442,7 +446,10 @@ Then review what passed the checks:
 python3 S/packets.py build --root R --kind review --locale L
 ```
 
-Claude subagent per batch (`prompt.md`, JSON only) → save → `packets.py accept`. Repeat
+Claude subagent per batch (`prompt.md`, JSON only) → save → `packets.py accept`. With
+`"reviewer": "codex"`, use a fresh read-only `codex exec` session per batch instead (or only
+for the batches Claude cannot finish) and capture it with `packet_handoff.py --codex` before
+accept ([commands](references/packet-handoff.md#codex-review-handoff)). Repeat
 translate (fix rounds carry the problems) and review until `packets.py build` finds nothing, or
 the rest is `escalated`. To give escalated messages more rounds, raise `max_rounds` in
 `localize.json` and run `ledger.py sync`: messages below the new limit return to `pending`.

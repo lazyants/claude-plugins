@@ -1,9 +1,12 @@
-"""Verify native Claude Agent transport, independently of output/value checks.
+"""Verify packet transport, independently of output/value checks.
 
-The trusted parent supplies its real Claude session JSONL, never a reconstructed
-prompt. Children need no access to files. Receipts retain only the selected
-request/result records, and acceptance replays their checks rather than trusting
-a saved `verified` flag. This proves transport, not linguistic/source correctness.
+The trusted parent supplies the real session log, never a reconstructed
+prompt: its native Claude JSONL for an Agent or CLI child, or, for a review the
+operator assigned to Codex, the `codex exec` session's own rollout JSONL.
+Children need no access to files. Receipts retain the selected records (a
+Codex receipt keeps the whole rollout), and acceptance replays their checks
+rather than trusting a saved `verified` flag. This proves transport, not
+linguistic/source correctness.
 """
 
 from __future__ import annotations
@@ -17,6 +20,10 @@ import lz_common
 
 GUARDED_KINDS = ("canon", "research", "research_verify", "review", "audit")
 RESEARCH_AGENT = "software-localizer:usage-research"
+# Codex may answer only a review; every other guarded kind stays Claude-only.
+CODEX_KINDS = ("review",)
+# A review needs no tool: the packet in the prompt is its whole input.
+CODEX_RESPONSE_TYPES = ("message", "reasoning", "additional_tools")
 
 
 class HandoffError(ValueError):
@@ -323,6 +330,76 @@ def _check_cli(evidence, packet, prefix, suffix, output):
             "tool_uses_sha256": _digest(evidence["tool_uses"]), "session_id": session}
 
 
+def _codex_kinds(payload):
+    metadata = payload.get("internal_chat_message_metadata_passthrough")
+    return metadata.get("content_item_kinds") if isinstance(metadata, dict) else None
+
+
+def _codex_text(blocks, block_type, single=False):
+    if (not isinstance(blocks, list) or not blocks or (single and len(blocks) != 1)
+            or any(not isinstance(b, dict) or b.get("type") != block_type or not isinstance(b.get("text"), str)
+                   for b in blocks)):
+        raise HandoffError(f"unsupported Codex {block_type} content")
+    return "".join(b["text"] for b in blocks)
+
+
+def _check_codex(evidence, expected_prompt, output):
+    """Replay a `codex exec` review session from all of its rollout rows."""
+    rows = evidence.get("rows")
+    if not isinstance(rows, list) or any(not isinstance(r, dict) or not isinstance(r.get("payload"), dict)
+                                         for r in rows):
+        raise HandoffError("Codex evidence must hold the session's rollout rows")
+
+    def payloads(row_type, payload_type=None):
+        return [r["payload"] for r in rows if r.get("type") == row_type
+                and (payload_type is None or r["payload"].get("type") == payload_type)]
+
+    metas, contexts = payloads("session_meta"), payloads("turn_context")
+    starts, completions = payloads("event_msg", "task_started"), payloads("event_msg", "task_complete")
+    if len(metas) != 1 or len(contexts) != 1 or len(starts) != 1 or len(completions) != 1:
+        raise HandoffError("Codex review needs one fresh session with exactly one completed turn")
+    meta, context, completion = metas[0], contexts[0], completions[0]
+    session = meta.get("id")
+    if meta.get("source") != "exec" or not isinstance(session, str) or not session:
+        raise HandoffError("Codex review must come from a codex exec session")
+    if meta.get("forked_from_id") is not None or meta.get("history_base") is not None:
+        raise HandoffError("a forked Codex session carries another session's history; start a fresh one")
+    if not isinstance(context.get("sandbox_policy"), dict) or context["sandbox_policy"].get("type") != "read-only":
+        raise HandoffError("Codex review must run in the read-only sandbox")
+    items = payloads("response_item")
+    if any(p.get("type") not in CODEX_RESPONSE_TYPES for p in items):
+        raise HandoffError("Codex review called a tool; the packet in the prompt must be its only input")
+    for p in items:
+        metadata = p.get("internal_chat_message_metadata_passthrough")
+        entries = metadata.get("content_item_metadata") if isinstance(metadata, dict) else None
+        if any(isinstance(m, dict) and isinstance(m.get("provenance"), dict) and m["provenance"].get("hook") is True
+               for m in entries or []):
+            raise HandoffError("a Codex hook added content to the review turn")
+    messages = [p for p in items if p.get("type") == "message"]
+    requests = [p for p in messages if "user.text" in (_codex_kinds(p) or [])]
+    if len(requests) != 1 or requests[0].get("role") != "user" or _codex_kinds(requests[0]) != ["user.text"]:
+        raise HandoffError("Codex review needs exactly one original user prompt")
+    # Stdin carries prompt.md's bytes, so no re-escaped variant of the packet is accepted.
+    if _codex_text(requests[0].get("content"), "input_text", single=True) != expected_prompt:
+        raise HandoffError("Codex prompt differs from prompt.md (input-fidelity failure)")
+    user_items = [p["item"] for p in payloads("event_msg", "item_completed")
+                  if isinstance(p.get("item"), dict) and p["item"].get("type") == "UserMessage"]
+    if len(user_items) != 1 or _codex_text(user_items[0].get("content"), "text") != expected_prompt:
+        raise HandoffError("Codex user message differs from prompt.md (input-fidelity failure)")
+    answers = [p for p in messages if p.get("role") == "assistant"]
+    if not answers or answers[-1].get("phase") != "final_answer":
+        raise HandoffError("Codex session did not end with a final answer")
+    final = _codex_text(answers[-1].get("content"), "output_text")
+    if not isinstance(completion.get("last_agent_message"), str):
+        raise HandoffError("Codex turn completion has no final message")
+    if len({_digest(_result_json({"content": final})),
+            _digest(_result_json({"content": completion["last_agent_message"]})), _digest(output)}) != 1:
+        raise HandoffError("saved output, Codex final answer and turn completion differ")
+    return {"transport": "codex-exec", "session_id": session, "model": context.get("model"),
+            "effort": context.get("effort"), "sandbox": "read-only", "cli_version": meta.get("cli_version"),
+            "rollout_sha256": _digest(rows)}
+
+
 def _check(run_dir, output_path, evidence, output=None):
     packet = _read_json(run_dir / "packet.json")
     parts = _read_json(run_dir / "instructions.json")
@@ -334,7 +411,8 @@ def _check(run_dir, output_path, evidence, output=None):
     if not isinstance(prefix, str) or not isinstance(suffix, str):
         raise HandoffError("instruction prefix and suffix must be strings")
     expected_prompt = prefix + render_packet(packet) + suffix
-    if (run_dir / "prompt.md").read_text(encoding="utf-8") != expected_prompt:
+    # Bytes, not text: a text read would fold CRLF line endings into LF.
+    if (run_dir / "prompt.md").read_bytes() != expected_prompt.encode("utf-8"):
         raise HandoffError("original prompt/packet/instruction snapshot changed; rebuild the packet")
     if output is None:
         output = _read_json(output_path)
@@ -342,6 +420,10 @@ def _check(run_dir, output_path, evidence, output=None):
               "output_sha256": _digest(output)}
     if evidence.get("transport") == "claude-cli":
         return {**common, **_check_cli(evidence, packet, prefix, suffix, output)}, packet, output
+    if evidence.get("transport") == "codex-exec":
+        if packet["kind"] not in CODEX_KINDS:
+            raise HandoffError("Codex receipts are supported for review packets only")
+        return {**common, **_check_codex(evidence, expected_prompt, output)}, packet, output
     if evidence.get("transport") not in (None, "claude-agent"):
         raise HandoffError("unsupported handoff transport")
     request, result = evidence["request"], evidence["result"]
@@ -390,7 +472,7 @@ def _write_new_output(path, answer):
         stream.write(text)
 
 
-def capture(run_dir, output_path, transcript, tool_use_id=None, cli_stream=None, save_output=False):
+def capture(run_dir, output_path, transcript, tool_use_id=None, cli_stream=None, save_output=False, codex=False):
     """Retain each attempt, including refusals; never relabel an old attempt."""
     run_dir, output_path = Path(run_dir).resolve(), Path(output_path).resolve()
     attempt = run_dir / "handoffs" / uuid.uuid4().hex
@@ -404,7 +486,13 @@ def capture(run_dir, output_path, transcript, tool_use_id=None, cli_stream=None,
             lz_common.atomic_write_bytes(attempt / "output.json", output_path.read_bytes())
         if cli_stream is not None:
             lz_common.atomic_write_bytes(attempt / "cli-stream.jsonl", Path(cli_stream).read_bytes())
-        evidence = _select_cli_records(transcript, cli_stream) if cli_stream is not None else _select_records(transcript, tool_use_id)
+        if codex:
+            # The whole rollout is the evidence, so verify replays every check.
+            evidence = {"transport": "codex-exec", "rows": list(_jsonl(transcript))}
+        elif cli_stream is not None:
+            evidence = _select_cli_records(transcript, cli_stream)
+        else:
+            evidence = _select_records(transcript, tool_use_id)
         lz_common.atomic_write_json(attempt / "evidence.json", evidence)
         if save_output:
             if cli_stream is None or output_path.exists():
@@ -428,6 +516,11 @@ def capture(run_dir, output_path, transcript, tool_use_id=None, cli_stream=None,
 
 
 def verify(run_dir, output_path):
+    return verified(run_dir, output_path)[:2]
+
+
+def verified(run_dir, output_path):
+    """`verify`, also returning the replayed receipt bindings (transport, session, model)."""
     try:
         receipt = _read_json(receipt_path(output_path))
         if (not isinstance(receipt, dict) or type(receipt.get("schema")) is not int
@@ -438,24 +531,28 @@ def verify(run_dir, output_path):
         checked, packet, output = _check(Path(run_dir), output_path, _read_json(evidence_path))
         if any(receipt.get(key) != value for key, value in checked.items()):
             raise HandoffError("receipt binding changed")
-        return packet, output
+        return packet, output, checked
     except (HandoffError, OSError, UnicodeError, KeyError, TypeError, ValueError, AttributeError) as exc:
-        lz_common.fail(f"handoff receipt required: {exc}; capture the actual native Claude turn",
-                       lz_common.EXIT_CANNOT)
+        lz_common.fail(f"handoff receipt required: {exc}; capture the actual native Claude turn, "
+                       "or the Codex session for a review", lz_common.EXIT_CANNOT)
 
 
 def main():
-    parser = lz_common.make_parser("packet_handoff.py", "Capture an actual native Claude CLI or Agent handoff.")
+    parser = lz_common.make_parser("packet_handoff.py",
+                                   "Capture an actual native Claude CLI or Agent handoff, or a Codex review session.")
     parser.add_argument("--run", required=True)
     parser.add_argument("--output", required=True)
     parser.add_argument("--transcript", required=True)
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--tool-use-id")
     source.add_argument("--cli-stream")
+    source.add_argument("--codex", action="store_true",
+                        help="--transcript is the codex exec session's rollout JSONL (review packets only)")
     parser.add_argument("--save-output", action="store_true")
     args = parser.parse_args()
     result = capture(Path(args.run), Path(args.output), Path(args.transcript), args.tool_use_id,
-                     cli_stream=Path(args.cli_stream) if args.cli_stream else None, save_output=args.save_output)
+                     cli_stream=Path(args.cli_stream) if args.cli_stream else None, save_output=args.save_output,
+                     codex=args.codex)
     lz_common.emit(result)
     return lz_common.EXIT_OK
 

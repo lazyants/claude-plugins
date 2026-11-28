@@ -29,6 +29,11 @@ the limit stay escalated.
 Every candidate records the source, context and style it was made and reviewed against; when
 any of them changes, sync clears the candidate.
 
+A review verdict on a candidate also records its `reviewer`: `route` (`claude-agent`,
+`claude-cli` or `codex-exec`), `model` (null when the receipt records none) and `session_id`.
+Verdicts accepted before 0.10.0 have no `reviewer`. The report marks each exported or ready value
+whose verdict came from Codex.
+
 After collection removes an ID, sync reports it in `gone` and marks its entry
 `retired: true`. Its state, candidates, review verdicts and audit evidence remain
 in the ledger, but it is ineligible for export, including accepted audit replacements.

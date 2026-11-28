@@ -71,6 +71,18 @@ def _problem_text(p: dict) -> str:
     return f"{p.get('check', p.get('kind', '?'))}: {p.get('detail', p.get('text', ''))}"
 
 
+def _codex_reviewer(entry):
+    """The candidate verdict's reviewer when Codex cast it, else None."""
+    verdict = (entry.get("candidate") or {}).get("verdict")
+    reviewer = verdict.get("reviewer") if isinstance(verdict, dict) else None
+    return reviewer if isinstance(reviewer, dict) and reviewer.get("route") == "codex-exec" else None
+
+
+def _reviewer_lines(entry):
+    reviewer = _codex_reviewer(entry)
+    return [f"  - reviewed by: Codex ({reviewer.get('model') or 'model not recorded'})"] if reviewer else []
+
+
 def _row_exported(msg_id, entry, message):
     if message is None:
         return [_missing_line(msg_id)]
@@ -79,7 +91,7 @@ def _row_exported(msg_id, entry, message):
         f"- `{msg_id}` — {_context_line(message)}",
         f"  - source: {_value_text(message.get('source'))}",
         f"  - value: {_value_text(value)}",
-    ]
+    ] + _reviewer_lines(entry)
 
 
 def _row_candidate(msg_id, entry, message):
@@ -90,7 +102,7 @@ def _row_candidate(msg_id, entry, message):
         f"- `{msg_id}` — {_context_line(message)}",
         f"  - source: {_value_text(message.get('source'))}",
         f"  - candidate: {_value_text(value)}",
-    ]
+    ] + _reviewer_lines(entry)
 
 
 def _row_adopted(msg_id, entry, message, current_value):
@@ -402,6 +414,9 @@ def build_report(root: Path, locale: str) -> str:
              "## Summary", ""]
     for state in sorted(counts):
         lines.append(f"- {state}: {counts[state]}")
+    codex_reviewed = sum(1 for _, entry, _ in exported + ready if _codex_reviewer(entry))
+    if codex_reviewed:
+        lines.append(f"- reviewed by Codex: {codex_reviewed} (marked per value below)")
     lines.append("")
     _audit_summary(lines, audit_coverage)
     lines.extend(["## Current-value mechanical coverage", ""])

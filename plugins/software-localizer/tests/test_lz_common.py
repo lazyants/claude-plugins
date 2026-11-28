@@ -1203,3 +1203,18 @@ def test_require_accepted_adapter_fails_when_a_dependency_in_code_dir_node_modul
     with pytest.raises(SystemExit) as exc_info:
         lz_common.require_accepted_adapter(work_root, cfg)
     assert exc_info.value.code == lz_common.EXIT_FAIL
+
+
+def test_validate_config_reviewer_is_claude_or_codex_and_defaults_to_claude(work_root, tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    cfg = _valid_config(work_root, project)
+    assert lz_common.validate_config(cfg, work_root) == []
+    lz_common.atomic_write_json(work_root / "localize.json", cfg)
+    assert lz_common.load_config(work_root)["reviewer"] == "claude"
+    for reviewer in ("claude", "codex", None):
+        cfg["reviewer"] = reviewer
+        assert lz_common.validate_config(cfg, work_root) == []
+    for reviewer in ("gemini", "Codex", ["codex"], 1):
+        cfg["reviewer"] = reviewer
+        assert [p["field"] for p in lz_common.validate_config(cfg, work_root)] == ["reviewer"]

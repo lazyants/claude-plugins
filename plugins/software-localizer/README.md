@@ -21,7 +21,9 @@ native speaker.
   the recommendation. The evidence is kept next to the canon; unclear terms go into the report
   for a native speaker. A person still approves every term.
 - **Models.** Codex translates (read-only, returns JSON); Claude subagents review, audit, propose
-  the canon, research and verify term usage on the web, and check adapter coverage.
+  the canon, research and verify term usage on the web, and check adapter coverage. An operator
+  can set `"reviewer": "codex"` so that fresh read-only Codex sessions review instead; each
+  verdict records its reviewer, and the report marks the values Codex reviewed.
 - **Approved audit context.** Explicit reviewed concept groups, scope notes and approved term
   occurrences accompany audit messages without expanding mechanical enforcement
   ([format and bounds](skills/software-localizer/references/state.md#approved-audit-context)).
@@ -30,8 +32,8 @@ native speaker.
   expansions stay pending until that decision; subset imports never delete scope.
 - **Safety.** A person's translation is never overwritten; nothing is exported without script
   checks and a review verdict bound to the exact value; export re-collects, compares, and writes
-  under a journal that rolls back on failure. Native Claude packet turns require a receipt
-  comparing their actual submitted input and returned answer with the original packet and
+  under a journal that rolls back on failure. Native Claude packet turns and Codex reviews require
+  a receipt comparing their actual submitted input and returned answer with the original packet and
   instructions ([handoff](skills/software-localizer/references/packet-handoff.md)). This
   verifies transport separately from linguistic correctness.
 - **Workspace.** The workspace can sit outside the project or inside it (for example
