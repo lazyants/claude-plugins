@@ -2,6 +2,25 @@
 
 All notable changes to `lazyants/claude-plugins` are documented here, with one exception: **`literary-translator` keeps its own changelog at [`plugins/literary-translator/CHANGELOG.md`](plugins/literary-translator/CHANGELOG.md)** — its releases after 1.1.0, and its Known limitations, live there, and the `[literary-translator 1.1.0]` entry below is frozen rather than continued. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning is per-plugin, not repo-wide.
 
+## [software-localizer 0.8.1] — 2026-11-28
+
+### Fixed
+
+- Translate, review and audit prompts no longer carry every locale's canon translations and
+  workspace-wide occurrence lists (#1051). `prompt.md` and `request.json` carry a model view of
+  the packet: each embedded canon entry keeps only the packet locale's translation, and its
+  `occurrences` keep only this batch's message ids. Which entries are embedded is unchanged.
+- Measured on the 955 translate and review packets of one 7-locale workspace, the packet text is
+  3.7 times smaller for translate and 3.4 times smaller for review. The largest review packet
+  went from 1,051,204 to 383,629 characters, and the largest translate packet from 952,560 to
+  261,826. Codex refuses an input over 1,048,576 characters.
+- `packet.json` is unchanged, so stored candidates keep their canon hashes and `sync` clears
+  nothing. The handoff receipt checks the decoded prompt against the same model view.
+- **Upgrade note:** a review or audit batch built by 0.7.2 or earlier holds the whole packet in
+  its `prompt.md`. Capture and accept now refuse it with "rebuild the packet". Accept its
+  captured answer before upgrading, or rebuild the batch and run its turn again. Translate
+  batches are not affected.
+
 ## [multi-profile-plugins 1.6.1] — 2026-11-07
 
 ### Fixed

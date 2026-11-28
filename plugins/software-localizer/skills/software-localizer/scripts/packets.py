@@ -98,7 +98,7 @@ def default_templates_dir() -> Path:
 
 def render_prompt(templates_dir, kind: str, packet: dict) -> str:
     prefix, suffix = prompt_instructions(templates_dir, kind)
-    return prefix + json.dumps(packet, indent=2, sort_keys=True, ensure_ascii=True) + suffix
+    return prefix + packet_handoff.render_packet(packet) + suffix
 
 
 def prompt_instructions(templates_dir, kind: str) -> tuple[str, str]:
@@ -774,7 +774,7 @@ def _write_batch(run_locale_dir: Path, name: str, kind: str, packet: dict, templ
                    "occurrences or approved groups. Read the supplied group notes and scopes. "
                    "It is informational: do not expand literal term enforcement or require "
                    "copying a full term into an item that does not use it.\n")
-    prompt = prefix + json.dumps(packet, indent=2, sort_keys=True, ensure_ascii=True) + suffix
+    prompt = prefix + packet_handoff.render_packet(packet) + suffix
     lz_common.atomic_write_json(batch_dir / "packet.json", packet)
     lz_common.atomic_write_text(batch_dir / "prompt.md", prompt)
     lz_common.atomic_write_json(batch_dir / "instructions.json", {"prefix": prefix, "suffix": suffix})

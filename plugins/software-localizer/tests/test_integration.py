@@ -30,6 +30,7 @@ FIXTURES_DIR = TESTS_DIR / "fixtures"
 sys.path.insert(0, str(SCRIPTS_DIR))
 
 import lz_common  # noqa: E402  (read-only: value hashing/atomic writes for the recovery fixture)
+import packet_handoff  # noqa: E402  (read-only: the prompt rendering of a hand-edited packet)
 from handoff_fixture import record_agent_turn  # noqa: E402
 
 # Derived empirically from tests/fixtures/toy_project's actual form counts
@@ -345,7 +346,7 @@ def test_seam_batch_canon_order_preserves_reviewed_candidates(work_root, kind):
         # before dispatch. Its prompt/request must contain that same snapshot;
         # altering only packet.json is now correctly a transport refusal.
         parts = read_json(batch_dir / "instructions.json")
-        prompt = parts["prefix"] + json.dumps(packet, indent=2, sort_keys=True, ensure_ascii=True) + parts["suffix"]
+        prompt = parts["prefix"] + packet_handoff.render_packet(packet) + parts["suffix"]
         (batch_dir / "prompt.md").write_text(prompt, encoding="utf-8")
         request = read_json(batch_dir / "request.json")
         request["prompt"] = prompt

@@ -33,7 +33,7 @@ def batch(root, kind="audit"):
 def request_for(directory, packet, ascii=False):
     parts = json.loads((directory / "instructions.json").read_text())
     request = json.loads((directory / "request.json").read_text())
-    request["prompt"] = parts["prefix"] + json.dumps(packet, ensure_ascii=ascii) + parts["suffix"]
+    request["prompt"] = parts["prefix"] + json.dumps(packet_handoff.model_view(packet), ensure_ascii=ascii) + parts["suffix"]
     return request
 
 
