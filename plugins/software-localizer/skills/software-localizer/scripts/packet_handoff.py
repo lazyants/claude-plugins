@@ -59,6 +59,50 @@ def _digest(obj):
     return lz_common.sha256_json(obj)
 
 
+def model_view(packet):
+    """The packet as the child reads it in `prompt.md` and `request.json`.
+
+    Every embedded canon lock entry (`canon.entries`, `canon.note_context`
+    and an audit's `canon_context`) keeps only this packet's locale in
+    `translations` and only this batch's message ids in `occurrences`. The
+    other locales and messages are text the child cannot use. Which entries
+    are embedded, and every other field, stay as built. `packet.json` stays
+    whole: accept computes each candidate's `canon_sha256` from it. Canon
+    and research packets embed no lock entries, so their view is the packet.
+    """
+    locale = packet.get("locale")
+    batch_ids = {item.get("id") for item in packet.get("items") or [] if isinstance(item, dict)}
+
+    def entry_view(entry):
+        view = dict(entry)
+        if isinstance(view.get("translations"), dict):
+            view["translations"] = {k: v for k, v in view["translations"].items() if k == locale}
+        if isinstance(view.get("occurrences"), list):
+            view["occurrences"] = [msg_id for msg_id in view["occurrences"] if msg_id in batch_ids]
+        return view
+
+    def block_view(block):
+        view = dict(block)
+        if isinstance(view.get("entries"), list):
+            view["entries"] = [entry_view(entry) for entry in view["entries"]]
+        return view
+
+    view = dict(packet)
+    if isinstance(packet.get("canon"), dict):
+        view["canon"] = block_view(packet["canon"])
+        if isinstance(view["canon"].get("note_context"), dict):
+            view["canon"]["note_context"] = {msg_id: block_view(context)
+                                             for msg_id, context in view["canon"]["note_context"].items()}
+    if isinstance(packet.get("canon_context"), dict):
+        view["canon_context"] = {msg_id: block_view(context) for msg_id, context in packet["canon_context"].items()}
+    return view
+
+
+def render_packet(packet):
+    """The packet text `prompt.md` carries between its instructions."""
+    return json.dumps(model_view(packet), indent=2, sort_keys=True, ensure_ascii=True)
+
+
 def agent_request(kind, batch, prompt):
     return {"description": f"Localizer {kind}: {batch}", "prompt": prompt,
             "run_in_background": False,
@@ -193,7 +237,7 @@ def _check_prompt(prompt, prefix, suffix, packet):
     if not isinstance(prompt, str) or not prompt.startswith(prefix) or not prompt.endswith(suffix):
         raise HandoffError("submitted instructions differ from the complete original instructions")
     payload = prompt[len(prefix):len(prompt) - len(suffix) if suffix else None]
-    if _digest(_json(payload)) != _digest(packet):
+    if _digest(_json(payload)) != _digest(model_view(packet)):
         raise HandoffError("submitted packet differs after JSON decoding (input-fidelity failure)")
 
 
@@ -289,7 +333,7 @@ def _check(run_dir, output_path, evidence, output=None):
     prefix, suffix = parts["prefix"], parts["suffix"]
     if not isinstance(prefix, str) or not isinstance(suffix, str):
         raise HandoffError("instruction prefix and suffix must be strings")
-    expected_prompt = prefix + json.dumps(packet, indent=2, sort_keys=True, ensure_ascii=True) + suffix
+    expected_prompt = prefix + render_packet(packet) + suffix
     if (run_dir / "prompt.md").read_text(encoding="utf-8") != expected_prompt:
         raise HandoffError("original prompt/packet/instruction snapshot changed; rebuild the packet")
     if output is None:

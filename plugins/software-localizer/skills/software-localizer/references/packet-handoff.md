@@ -3,7 +3,19 @@
 `packet.json` records the intended input. It does not prove what a child received.
 For canon, research, research verification, audit and review, `packets.py accept`
 requires a receipt from the actual native Claude CLI session or synchronous
-`Agent` call. Both check the complete original instructions and decoded packet.
+`Agent` call. Both check the complete original instructions and the decoded model view
+of the packet.
+
+## What the child reads
+
+`prompt.md` and `request.json` carry the packet's model view, not `packet.json` verbatim. In a
+translate, review or audit packet, each embedded canon entry (`canon.entries`,
+`canon.note_context` and an audit's `canon_context`) keeps only the packet locale's
+`translations` and only this batch's message ids in `occurrences`. Other locales' renderings
+and other messages' ids are text the child cannot use. Which entries are embedded does not
+change. `packet.json` keeps the whole entries, because accept computes each candidate's
+`canon_sha256` from it. Canon and research packets embed no lock entries; their view is the
+packet as built.
 
 ## Direct CLI handoff
 
@@ -66,10 +78,10 @@ The capture reads the actual assistant `tool_use` and corresponding user
 `tool_result`, checks that they belong to one session, and binds the receipt to
 their complete records, the packet, original instructions and saved answer. It
 also retains `wireToolInputs` for that call when the native log provides it and
-checks both prompts against the original instructions and decoded packet. Wire
+checks both prompts against the original instructions and decoded model view. Wire
 and displayed prompts may use different equivalent JSON escaping; other argument
 fields must agree. It
-compares decoded packet values and the entire instruction prefix and suffix;
+compares the model view's decoded values and the entire instruction prefix and suffix;
 equivalent JSON escaping/formatting is allowed. String whitespace and codepoints
 are never normalized. Missing, conflicting, resumed, asynchronous, error or
 unsupported records are refused. Wait for the complete synchronous result and
@@ -111,7 +123,9 @@ batch with the original values and instructions. Other batches need no rerun.
 Do not accept the failed answer by attaching it to another call: the actual
 returned JSON must match. Older runs without instruction snapshots/receipts need
 a fresh build and turn before acceptance; existing historical evidence does not
-gain verified transport by upgrading the plugin. Previously accepted research
+gain verified transport by upgrading the plugin. A review or audit batch built before the
+model view (0.7.2 and earlier) holds the whole packet in `prompt.md`; capture refuses it with
+"rebuild the packet". Previously accepted research
 with a known transport failure may remain as explicitly qualified lexical
 evidence; it cannot establish exact UI typography. Previously discovered bad
 audit/review input requires a new verdict for the affected values before they
