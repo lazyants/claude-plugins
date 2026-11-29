@@ -96,7 +96,7 @@ HINTS = {
                       " its login",
     "rate-limited": "try again in a few minutes -- quota statistics are unavailable;"
                      " this does not establish that the subscription allowance is exhausted",
-    "agy-signed-out": "run agy once and sign in",
+    "agy-signed-out": "run that account's agy command (agy, agy2, ...) once and sign in",
     "agy-outdated": "update agy -- before 1.1.11 its print mode answers /usage by asking the"
                     " model",
 }
@@ -1619,15 +1619,22 @@ _AGY_VERSION_RE = re.compile(r"(\d+)\.(\d+)\.(\d+)")
 VENDOR_KEYS = {CLAUDE_GROUP: "claude", CODEX_GROUP: "codex", AGY_GROUP: "agy"}
 
 
-def _agy_env() -> dict:
-    # The Homebrew wrapper sets this too. A usage read must not be what starts a self-update.
-    return dict(os.environ, AGY_CLI_DISABLE_AUTO_UPDATE="true")
+def _agy_env(root: Path) -> dict:
+    # agy finds its account under $HOME, so HOME is what selects the account read: the user's own
+    # for `agy`, an alternate account's directory for each `~/.agy*`. The Homebrew wrapper sets
+    # the update switch too; a usage read must not be what starts a self-update.
+    return dict(os.environ, HOME=str(root), AGY_CLI_DISABLE_AUTO_UPDATE="true")
 
 
-def _agy_version() -> tuple[int, int, int]:
+def _agy_root(data_dir: Path) -> Path:
+    """The HOME an agy data directory belongs to: `<root>/.gemini/antigravity-cli` -> `<root>`."""
+    return data_dir.parent.parent
+
+
+def _agy_version(root: Path) -> tuple[int, int, int]:
     try:
         done = _capture_process(list(_AGY_VERSION), timeout=_appserver_timeout(),
-                                env=_agy_env())
+                                env=_agy_env(root))
     except (OSError, ValueError, subprocess.SubprocessError):
         raise Malformed("agy-failed") from None
     found = _AGY_VERSION_RE.search(done.stdout or "") if done.returncode == 0 else None
@@ -1636,7 +1643,7 @@ def _agy_version() -> tuple[int, int, int]:
     return tuple(int(part) for part in found.groups())
 
 
-def _agy_reply() -> dict:
+def _agy_reply(root: Path) -> dict:
     """Run the frozen `/usage` argv and return its parsed JSON reply.
 
     Both pipes are drained under one deadline: stdout carries the reply, and stderr is watched
@@ -1645,7 +1652,8 @@ def _agy_reply() -> dict:
     """
     try:
         child = _start_process(list(_AGY_USAGE), stdin=subprocess.DEVNULL,
-                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=_agy_env())
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               env=_agy_env(root))
     except (OSError, ValueError):
         raise Malformed("agy-failed") from None
     deadline = time.monotonic() + _appserver_timeout()
@@ -1705,16 +1713,17 @@ def _agy_bucket_row(name: str, bucket, *, family: str, window: str, freshness: s
                        family=family, window=window)
 
 
-def _agy_records(_home: Path) -> list[Record]:
+def _agy_records(data_dir: Path) -> list[Record]:
     """One read of the signed-in agy account's `/usage` answer.
 
     The reply is accepted only as the CLI's local answer: `num_turns` exactly 0 and the command
     named `usage`. A reply that took an agent turn has already spent quota, so it is reported as
     a protocol error rather than parsed -- its text is the model's, not the quota.
     """
-    if _agy_version() < AGY_MIN_VERSION:
+    root = _agy_root(data_dir)
+    if _agy_version(root) < AGY_MIN_VERSION:
         raise Malformed("agy-outdated")
-    reply = _agy_reply()
+    reply = _agy_reply(root)
     now = datetime.datetime.now(datetime.timezone.utc)  # observation time, not run-start time
     freshness = f"live {_local(now)}"
 
@@ -1763,31 +1772,48 @@ def _agy_records(_home: Path) -> list[Record]:
     return records
 
 
-def _agy_candidates(home: Path) -> list[Candidate]:
-    """The one agy account a user has: agy keeps it under `~/.gemini/antigravity-cli`.
-
-    There is no profile variable to discover across. `GEMINI_CLI_HOME` is Gemini CLI's and agy
-    ignores it, so this report reads exactly the account a plain `agy` uses. A directory that is
-    absent means agy has never run here, which is a fact rather than a discovery miss.
-    """
-    path = home / ".gemini" / "antigravity-cli"
-    kind = _stat_kind(path)
+def _agy_account(data_dir: Path, label: str, gap: str = "") -> list[Candidate]:
+    if gap:
+        return [Candidate(data_dir, gap, label)]
+    kind = _stat_kind(data_dir)
     if kind == "dir":
-        return [Candidate(path)]
+        return [Candidate(data_dir, label=label)]
     if kind == "absent":
         return []
     # Unreadable, or a file where agy's directory belongs: something is there, so "never ran"
     # would be false. It gaps as a path that cannot be examined.
-    return [Candidate(path, "candidate-unreadable")]
+    return [Candidate(data_dir, "candidate-unreadable", label)]
+
+
+def _agy_candidates(home: Path) -> list[Candidate]:
+    """Every agy account: the user's own, then one per `~/.agy*` alternate HOME.
+
+    agy has no profile variable (`GEMINI_CLI_HOME` is Gemini CLI's, and agy ignores it). It keeps
+    its account under `$HOME/.gemini/antigravity-cli`, so a second account is agy run with a HOME
+    of its own -- an `agy2` shim setting `HOME=~/.agy2` -- and is discovered by that directory's
+    own `.gemini/antigravity-cli`. The user's own account prints as `agy`, an alternate as its
+    directory's name without the dot (`agy2`). A missing default directory means agy has never run here, which is a fact
+    rather than a discovery miss.
+    """
+    accounts = _agy_account(home / ".gemini" / "antigravity-cli", "agy")
+    for alternate in _discover(home, ".agy", (".gemini/antigravity-cli",)):
+        # Labelled by the command that runs it: `~/.agy2` prints as `agy2`, which also sorts it
+        # after the own account's `agy` instead of before it.
+        accounts += _agy_account(alternate.path / ".gemini" / "antigravity-cli",
+                                 alternate.path.name.lstrip("."), alternate.gap)
+    return accounts
 
 
 # --- candidates ---------------------------------------------------------------------------------
 
 
 class Candidate:
-    def __init__(self, path: Path, gap: str = "") -> None:
+    def __init__(self, path: Path, gap: str = "", label: str = "") -> None:
         self.path = path
         self.gap = gap
+        # What the WHERE column prints when the directory's own name would not say which account
+        # this is: every agy account's data directory is named `antigravity-cli`.
+        self.label = label
 
 
 def _explicit(path: Path) -> Candidate:
@@ -2228,9 +2254,9 @@ def _render(groups: list[tuple[str, str, str, list[Record]]], notes: list[str],
         print(paint("  exactly as any codex invocation does. Nothing here is ever redeemed.",
                     DIM))
     if agy_examined:
-        print(paint("  reading Antigravity runs `agy -p /usage`, which writes its own session log"
-                    " under", DIM))
-        print(paint("  ~/.gemini/antigravity-cli; it answers locally and starts no agent turn.",
+        print(paint("  reading Antigravity runs `agy -p /usage`, which writes a session log in each"
+                    " account's", DIM))
+        print(paint("  .gemini/antigravity-cli; it answers locally and starts no agent turn.",
                     DIM))
 
 
@@ -2315,7 +2341,7 @@ def main(argv: list[str] | None = None) -> int:
             continue
         for candidate in candidates:
             state, records, code = next(outcomes)
-            where = _safe_name(candidate.path.name)
+            where = _safe_name(candidate.label or candidate.path.name)
             if cache_fallback and not records and not candidate.gap:
                 # The live read is the DEFAULT read now, tried for every candidate before the
                 # cache is even opened -- so this is not a retry, it is the first read failing.

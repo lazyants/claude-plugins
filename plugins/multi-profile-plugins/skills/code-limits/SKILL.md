@@ -18,7 +18,7 @@ description: >-
 
 One report across every usage-limit pool this machine draws on: every discovered Claude Code
 profile under `~/.claude*`, every discovered Codex home under `~/.codex*`, and the Antigravity CLI
-(`agy`) account kept under `~/.gemini/antigravity-cli`.
+(`agy`) accounts: the one under `~/.gemini/antigravity-cli` and any second account in a `~/.agy*` HOME.
 
 Independent profiles are read in parallel, with up to eight readers across all three vendors. The
 report keeps its usual order regardless of which request finishes first. Repeated paths and
@@ -203,10 +203,15 @@ used) reads `unopened`.
 - **Signed out.** A signed-out agy prints a sign-in prompt and waits a minute for a browser. The
   report sees the prompt on stderr, stops agy at once and reports `agy-signed-out`. Nothing else
   agy prints on stderr is shown.
-- **One account.** agy has no profile variable: `GEMINI_CLI_HOME` belongs to Gemini CLI, and agy
-  ignores it. The report reads the account a plain `agy` uses. When `~/.gemini/antigravity-cli` is
-  absent, agy has never run on the machine, so default mode prints a note and keeps the exit
-  status; `--vendor agy` treats the same absence as `NOT checked` and exits 1.
+- **Accounts.** agy has no profile variable (`GEMINI_CLI_HOME` belongs to Gemini CLI, and agy
+  ignores it); it finds its account under `HOME`. The report reads the account a plain `agy` uses,
+  printed as `agy`, and every second account kept in a `~/.agy*` HOME that has a
+  `.gemini/antigravity-cli` folder, printed by its name without the dot (`~/.agy2` → `agy2`). Each
+  is read with its own `HOME`. Setting one up is in
+  [the multi-profile-agy skill](../multi-profile-agy/SKILL.md).
+- **agy never ran here.** When `~/.gemini/antigravity-cli` and every alternate are absent, default
+  mode prints a note and keeps the exit status; `--vendor agy` treats the same absence as
+  `NOT checked` and exits 1.
 - **Gemini API key.** agy on a `GEMINI_API_KEY` has no account quota, and its `/usage` answers
   with an error. The report notes it as `agy-api-key`, a known absence, and keeps the exit status.
 - **Other failures.** A CLI that cannot start, does not answer within
