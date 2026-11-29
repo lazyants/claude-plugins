@@ -3773,6 +3773,19 @@ check("95 agy with any other ERROR is still a failed check",
       "NOT checked -- agy-failed" in agy_warnings(d95b.stdout) and d95b.returncode == 1,
       d95b.stdout)
 
+d96 = agy_run("96", reply=agy_reply(groups=[{"name": "Claude and GPT models", "buckets": []},
+    {"name": "Gemini Models", "buckets": [agy_bucket("5h", 0.5, iso(2))]}]))
+check("96 agy: a model group with no buckets gaps beside a readable sibling",
+      "groups[0] [payload-malformed]" in agy_warnings(d96.stdout) and d96.returncode == 1
+      and " 50%" in agy_line(d96.stdout, "Gemini Models"), d96.stdout)
+root97 = Path(tempfile.mkdtemp(prefix="report-limits-agy-97-"))
+(root97 / "home" / ".gemini").mkdir(parents=True)
+(root97 / "home" / ".gemini" / "antigravity-cli").write_text("not a directory", encoding="utf-8")
+d97, _, _ = run([], root=root97)
+check("97 a file where agy's directory belongs gaps; it is not 'never ran'",
+      "Antigravity antigravity-cli: NOT checked -- candidate-unreadable" in agy_warnings(d97.stdout)
+      and AGY_ABSENT_NOTE not in d97.stdout, d97.stdout)
+
 d91 = agy_run("91", installed=False, args=[])
 check("91 default mode, no agy: a note, never a warning",
       AGY_ABSENT_NOTE in d91.stdout and "Antigravity" not in agy_warnings(d91.stdout)
@@ -3807,7 +3820,7 @@ if failures:
 # The count this revision actually runs, not a floor left behind by an older one. A stale floor
 # lets every check a revision ADDED disappear while the suite still prints PASS -- 53 of them, at
 # the point this was noticed. Raise it with the suite.
-MIN_CHECKS = 1017
+MIN_CHECKS = 1027
 if checks < MIN_CHECKS:
     print(f"FAIL: only {checks} checks ran, expected at least {MIN_CHECKS}")
     sys.exit(1)

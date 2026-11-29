@@ -1740,7 +1740,9 @@ def _agy_records(_home: Path) -> list[Record]:
         try:
             family = _text(_obj(group).get("name"), 64)
             buckets = group.get("buckets")
-            if not isinstance(buckets, list):
+            # An EMPTY list gaps too: a group with nothing to read is an allowance this report
+            # did not see, and a valid sibling group must not let the account read as checked.
+            if not isinstance(buckets, list) or not buckets:
                 raise Malformed("payload-malformed")
         except Malformed as exc:
             # Named for its position in the PAYLOAD, as Codex's unreadable limit ids are.
@@ -1772,9 +1774,11 @@ def _agy_candidates(home: Path) -> list[Candidate]:
     kind = _stat_kind(path)
     if kind == "dir":
         return [Candidate(path)]
-    if kind == "unreadable":
-        return [Candidate(path, "candidate-unreadable")]
-    return []
+    if kind == "absent":
+        return []
+    # Unreadable, or a file where agy's directory belongs: something is there, so "never ran"
+    # would be false. It gaps as a path that cannot be examined.
+    return [Candidate(path, "candidate-unreadable")]
 
 
 # --- candidates ---------------------------------------------------------------------------------
