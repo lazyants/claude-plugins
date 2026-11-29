@@ -2,7 +2,7 @@
 
 **Authoritative source:** `vendors/*.json`. This file is a readable summary.
 
-Original baseline: 2026-04-24. Platform, profile and new-vendor coverage updated for 1.2.0; use each vendor JSON's current sources, notes and workflow for exact paths and limitations.
+Original baseline: 2026-04-24. Platform, profile and new-vendor coverage updated for 1.2.0, Antigravity CLI and Gemini usage statistics for 1.3.0; use each vendor JSON's current sources, notes and workflow for exact paths and limitations.
 
 ## Anthropic Claude Code
 - Env vars (in the active `CLAUDE_CONFIG_DIR/settings.json`, default `~/.claude/settings.json`, env block):
@@ -30,10 +30,12 @@ Original baseline: 2026-04-24. Platform, profile and new-vendor coverage updated
 - `~/.gemini/settings.json`:
   - `telemetry.enabled = false` — telemetry
   - `telemetry.logPrompts = false` — prompt content in telemetry
+  - `privacy.usageStatisticsEnabled = false` — anonymized usage statistics collected by Google (on by default; separate from `telemetry.*`; needs a restart)
 - Env vars (override settings.json): `GEMINI_TELEMETRY_ENABLED=false`, `GEMINI_TELEMETRY_LOG_PROMPTS=false`
 - CLI flag: `--no-telemetry` (per-invocation)
 - Persistent: `~/.gemini/settings.json` itself (retains OTLP endpoint if previously enabled)
-- Docs: https://google-gemini.github.io/gemini-cli/docs/cli/telemetry.html
+- Retired for Google AI Pro, Ultra and free Gemini Code Assist for individuals accounts on 2026-06-18; Google moved those users to Antigravity CLI (`agy`, below). Paid Gemini API keys and Code Assist Standard/Enterprise licenses still work.
+- Docs: https://google-gemini.github.io/gemini-cli/docs/cli/telemetry.html · https://raw.githubusercontent.com/google-gemini/gemini-cli/main/docs/reference/configuration.md · https://developers.googleblog.com/an-important-update-transitioning-gemini-cli-to-antigravity-cli/
 
 ## GitHub CLI + Copilot CLI
 - Base gh: `GH_TELEMETRY=false` (env) **or** `gh config set telemetry disabled` (persists to `~/.config/gh/config.yml`). Both real.
@@ -71,6 +73,15 @@ Original baseline: 2026-04-24. Platform, profile and new-vendor coverage updated
 - Close the app (including `Antigravity Helper` children) before editing settings.json — rewrites on graceful quit.
 - Persistent: the vendor inventory selects each product's platform root. Crash-dump locations and custom user-data directories need runtime inspection; a missing default path does not prove no retained state exists.
 - Docs: https://antigravity.google/terms · https://antigravity.google/docs/settings · https://antigravity.google/docs/faq
+
+## Google Antigravity CLI (`agy`)
+- `~/.gemini/antigravity-cli/settings.json`:
+  - `"showFeedbackSurvey": false` — periodic feedback surveys after a task finishes
+- **Enable Telemetry** (usage data and Interactions collection): `agy` → `/config` → Enable Telemetry → off. Saved with the Google account, not in settings.json; the CLI ignores an `enableTelemetry` key and deletes it on save, so never write one. Always off for business accounts.
+- Historical Interactions: deletion request by email to antigravity-support@google.com (per the Terms), separate from turning future collection off.
+- Quit interactive `agy` sessions (and `agy remote-control stop`) before editing settings.json; the CLI writes its in-memory settings back when a setting changes.
+- Persistent: `~/.gemini/antigravity-cli/{history.jsonl,conversations,conversation_summaries.db,brain,log,crashes,installation_id}`. `~/.gemini/config` is shared with the Antigravity desktop app.
+- Docs: https://antigravity.google/docs/settings.md · https://antigravity.google/docs/cli/using.md · https://antigravity.google/docs/install.md · https://antigravity.google/terms
 
 ## Visual Studio Code (macOS / Linux / Windows)
 - Settings: `~/Library/Application Support/Code/User/settings.json` on macOS, `$XDG_CONFIG_HOME/Code/User/settings.json` (default `~/.config/Code/User/settings.json`) on Linux, `%APPDATA%/Code/User/settings.json` on Windows; resolve custom roots and profile overrides first:

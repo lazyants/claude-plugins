@@ -15,6 +15,10 @@ VENDORS_DIR="$(cd "$SCRIPT_DIR/../vendors" && pwd)"
 command -v jq >/dev/null 2>&1 || { echo "jq required (brew install jq)"; exit 1; }
 command -v curl >/dev/null 2>&1 || { echo "curl required"; exit 1; }
 
+# Some vendor sites (support.apple.com) answer curl's default User-Agent with HTTP 429, which left
+# that vendor's research permanently SKIPPED. A generic identifier is enough to be served.
+USER_AGENT="Mozilla/5.0 (compatible; ai-cli-optout doc check)"
+
 TMP=""
 cleanup_tmp() { [ -n "$TMP" ] && rm -f "$TMP"; TMP=""; }
 trap cleanup_tmp EXIT
@@ -58,7 +62,7 @@ scan_vendor() {
 
   local ok=0
   for url in "${urls[@]}"; do
-    if curl -fsSL --max-time 10 "$url" >> "$TMP" 2>/dev/null; then
+    if curl -fsSL --max-time 10 -A "$USER_AGENT" "$url" >> "$TMP" 2>/dev/null; then
       echo "- fetched: $url"
       ok=$((ok + 1))
     else

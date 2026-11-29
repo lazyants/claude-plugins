@@ -4,7 +4,8 @@
   "detect_cmd": "gemini",
   "detect_paths": [],
   "doc_urls": [
-    "https://google-gemini.github.io/gemini-cli/docs/cli/telemetry.html"
+    "https://google-gemini.github.io/gemini-cli/docs/cli/telemetry.html",
+    "https://raw.githubusercontent.com/google-gemini/gemini-cli/main/docs/reference/configuration.md"
   ],
   "settings_files": [
     {
@@ -12,7 +13,8 @@
       "format": "json",
       "edits": [
         { "key": "telemetry.enabled", "value": false, "disables": "Usage/performance telemetry" },
-        { "key": "telemetry.logPrompts", "value": false, "disables": "Sending prompt content as part of telemetry" }
+        { "key": "telemetry.logPrompts", "value": false, "disables": "Sending prompt content as part of telemetry" },
+        { "key": "privacy.usageStatisticsEnabled", "value": false, "disables": "Anonymized usage statistics collected by Google (on by default; needs a restart)" }
       ]
     }
   ],
@@ -27,12 +29,14 @@
     { "flag": "--no-telemetry", "note": "Per-invocation override; documented but not auto-applied by this skill." }
   ],
   "diff_patterns": {
-    "env_regex": "(GEMINI_|TELEMETRY|DISABLE|OPT_?OUT|TRACK|ANALYTICS|LOG_PROMPTS)",
-    "settings_regex": "^telemetry\\."
+    "env_regex": "(TELEMETRY|DISABLE|OPT_?OUT|TRACK|ANALYTICS|LOG_PROMPTS|USAGE_STAT)",
+    "settings_regex": "^(telemetry|privacy)\\."
   },
   "notes": [
     "With personal Google accounts, Gemini may also collect prompts/code for model improvement unless telemetry.logPrompts is explicitly false.",
-    "The env var wins over settings.json if both set."
+    "The env var wins over settings.json if both set.",
+    "privacy.usageStatisticsEnabled is a separate control from telemetry.*: telemetry configures the OpenTelemetry export, while usage statistics are collected by Google unless this key is false.",
+    "Google stopped serving Gemini CLI requests for Google AI Pro, Ultra and free Gemini Code Assist for individuals accounts on 2026-06-18 and moved those users to Antigravity CLI (agy, vendor antigravity-cli). Paid Gemini API keys and Gemini Code Assist Standard or Enterprise licenses still work: https://developers.googleblog.com/an-important-update-transitioning-gemini-cli-to-antigravity-cli/"
   ],
   "caveats": []
 }

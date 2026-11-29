@@ -23,6 +23,28 @@ All notable changes to `lazyants/claude-plugins` are documented here, with one e
   and keeps its exit status, so a Claude Code and Codex report stays clean. agy has no profile
   variable, so the report reads the one account a plain `agy` uses.
 
+## [ai-cli-optout 1.3.0] — 2026-11-29
+
+### Added
+
+- Google Antigravity CLI (`agy`) is covered as its own vendor, `antigravity-cli`. It turns off
+  the feedback survey in `~/.gemini/antigravity-cli/settings.json` (`showFeedbackSurvey`) and asks
+  you to turn off **Enable Telemetry** in `/config`: Google saves that choice with your account,
+  and the CLI ignores and deletes an `enableTelemetry` key in the file. It also lists the CLI's
+  local history, conversations, logs and installation ID, and asks you to quit running `agy`
+  sessions before it edits the settings file. Before, the skill had only the Antigravity IDE entry,
+  which deliberately does not match the CLI.
+
+### Fixed
+
+- Gemini CLI now also gets `privacy.usageStatisticsEnabled: false`. Its anonymized usage
+  statistics go to Google by default, and the telemetry keys the entry already set do not turn
+  them off. The entry also notes that Google stopped serving Gemini CLI for Google AI Pro, Ultra
+  and free individual accounts on 2026-06-18 and moved those users to `agy`.
+- The doc check could never research macOS: `support.apple.com` answers curl's default
+  User-Agent with HTTP 429, so every run printed "research SKIPPED". `check_new_optouts.sh` now
+  sends a generic User-Agent, and the moved Apple deployment page uses its current address.
+
 ## [software-localizer 0.10.0] — 2026-11-28
 
 ### Added

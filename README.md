@@ -6,7 +6,7 @@ Public plugins for [Claude Code](https://claude.com/claude-code). Choose a plugi
 
 | Plugin | Version | What it does |
 |---|---|---|
-| [`ai-cli-optout`](#ai-cli-optout--v121) | 1.2.1 | Apply privacy opt-outs for AI tools and operating systems. |
+| [`ai-cli-optout`](#ai-cli-optout--v130) | 1.3.0 | Apply privacy opt-outs for AI tools and operating systems. |
 | [`db-guardrails`](#db-guardrails--v110) | 1.1.0 | Block accidental destructive database commands and set up database safeguards. |
 | [`obsidian-project-vault`](#obsidian-project-vault--v110) | 1.1.0 | Create and maintain an Obsidian knowledge base for your project. |
 | [`cc-usage-coach`](#cc-usage-coach--v110) | 1.1.0 | Explain your Claude Code usage and suggest ways to spend fewer tokens. |
@@ -31,7 +31,7 @@ claude plugin update <plugin-name>@lazyants
 claude plugin uninstall <plugin-name>@lazyants
 ```
 
-## `ai-cli-optout` — v1.2.1
+## `ai-cli-optout` — v1.3.0
 
 Ask: “Disable telemetry for my installed AI tools.”
 

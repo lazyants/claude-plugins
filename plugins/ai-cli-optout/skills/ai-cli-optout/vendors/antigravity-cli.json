@@ -1,0 +1,94 @@
+{
+  "name": "antigravity-cli",
+  "display": "Google Antigravity CLI (agy)",
+  "detect_cmd": "agy",
+  "detect_paths": [
+    "~/.local/bin/agy"
+  ],
+  "platforms": [
+    "darwin",
+    "linux",
+    "win32"
+  ],
+  "doc_urls": [
+    "https://antigravity.google/docs/settings.md",
+    "https://antigravity.google/docs/cli/using.md",
+    "https://antigravity.google/docs/install.md",
+    "https://antigravity.google/terms"
+  ],
+  "settings_files": [
+    {
+      "path": "~/.gemini/antigravity-cli/settings.json",
+      "format": "json",
+      "edits": [
+        {
+          "key": "showFeedbackSurvey",
+          "value": false,
+          "disables": "Periodic feedback surveys after a task finishes (/config: Show Feedback Survey)"
+        }
+      ]
+    }
+  ],
+  "shell_env_vars": [],
+  "persistent_files": [
+    {
+      "path": "~/.gemini/antigravity-cli/history.jsonl",
+      "note": "Prompt history. The historySize setting caps it (default 2000 entries; 0 clears it when the CLI exits). Report only."
+    },
+    {
+      "path": "~/.gemini/antigravity-cli/conversations",
+      "note": "Saved conversations, kept indefinitely by default. `agy conversations list` shows their disk use and `agy conversations clean` deletes them; report only."
+    },
+    {
+      "path": "~/.gemini/antigravity-cli/conversation_summaries.db",
+      "note": "Local index of saved conversations (SQLite, with -wal/-shm siblings). Report only."
+    },
+    {
+      "path": "~/.gemini/antigravity-cli/brain",
+      "note": "Per-conversation agent working files. Report only."
+    },
+    {
+      "path": "~/.gemini/antigravity-cli/log",
+      "note": "CLI session logs (timestamped). Report only."
+    },
+    {
+      "path": "~/.gemini/antigravity-cli/crashes",
+      "note": "Local crash logs. Report only."
+    },
+    {
+      "path": "~/.gemini/antigravity-cli/installation_id",
+      "note": "Persistent installation ID. Opting out does not rotate it."
+    }
+  ],
+  "diff_patterns": {
+    "env_regex": "(TELEMETRY|DISABLE|OPT_?OUT|TRACK|CRASH|FEEDBACK|ANALYTICS|SURVEY)",
+    "settings_regex": "^(show[A-Za-z]*Survey|[A-Za-z]*([Tt]elemetry|[Ff]eedback|[Cc]rash|[Aa]nalytics|[Ss]tatistics)[A-Za-z]*)$"
+  },
+  "process_check": {
+    "if_running": "Quit interactive agy sessions (the Homebrew install on macOS runs as 'antigravity'), and stop a remote-control daemon with `agy remote-control stop`, before editing settings.json. The CLI writes its in-memory settings back whenever a setting changes, which can drop an edit made while it runs.",
+    "commands": {
+      "darwin": "pgrep -x 'agy|antigravity'",
+      "linux": "pgrep -x agy",
+      "win32": "powershell.exe -NoProfile -Command 'try { if (Get-Process -ErrorAction Stop | Where-Object { $_.ProcessName -eq \"agy\" }) { exit 0 }; exit 1 } catch { [Console]::Error.WriteLine($_); exit 2 }'"
+    }
+  },
+  "manual_only_items": [
+    {
+      "name": "Enable Telemetry (usage data and Interactions collection)",
+      "ui_path": "agy → /config → Enable Telemetry → off",
+      "reason": "Google's settings documentation says this choice is saved with your Google account, not in settings.json, and that it is always off for business accounts. The published settings schema says the CLI does not read an enableTelemetry key and removes it when it saves the file, so never write that key. Report the opt-out as pending until the /config row reads off."
+    },
+    {
+      "name": "Previously collected Interactions deletion",
+      "ui_path": "Email antigravity-support@google.com to request deletion of existing Interactions",
+      "reason": "Google's Terms describe this email as the deletion request for previously collected Interactions. Turning off future collection does not delete history; report deletion as requested or pending until Google confirms it."
+    }
+  ],
+  "notes": [
+    "Covers the terminal CLI only (`agy`, Homebrew cask antigravity-cli, or the official installer at ~/.local/bin/agy). The Antigravity IDE and the Antigravity desktop app are the separate `antigravity` vendor; their editor settings.json files do not reach the CLI, and this vendor never edits them.",
+    "The CLI keeps its own state under ~/.gemini/antigravity-cli. ~/.gemini/config (plugins, hooks, MCP servers, skills) is shared with the Antigravity desktop app and is not CLI-only; never treat it as installation evidence.",
+    "The CLI normalizes settings.json at startup and keeps only non-default keys, so showFeedbackSurvey: false persists while showFeedbackSurvey: true would be removed. Unknown keys are kept.",
+    "Google replaced Gemini CLI with this CLI for individual accounts on 2026-06-18 (https://developers.googleblog.com/an-important-update-transitioning-gemini-cli-to-antigravity-cli/). Gemini CLI settings in ~/.gemini/settings.json do not configure agy."
+  ],
+  "caveats": []
+}
