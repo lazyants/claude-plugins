@@ -120,10 +120,13 @@ import json, os, sys, time
 record = os.environ.get("STUB_AGY_RECORD")
 if record:
     with open(record, "a", encoding="utf-8") as handle:
-        print(json.dumps({"argv": sys.argv[1:],
+        print(json.dumps({"argv": sys.argv[1:], "home": os.environ.get("HOME"),
                           "no_update": os.environ.get("AGY_CLI_DISABLE_AUTO_UPDATE")}),
               file=handle)
-mode = os.environ.get("STUB_AGY_MODE", "ok")
+# Per-account behaviour is keyed by HOME, which is how agy itself tells accounts apart.
+home = os.environ.get("HOME", "")
+mode = json.loads(os.environ.get("STUB_AGY_MODES", "{}")).get(
+    home, os.environ.get("STUB_AGY_MODE", "ok"))
 if sys.argv[1:] == ["--version"]:
     if mode == "version-fail":
         sys.exit(1)
@@ -143,7 +146,9 @@ if mode == "silent":
 if mode == "garbage":
     sys.stdout.write("Gemini Models\\tWeekly Limit Remaining\\t63%\\n")
     sys.exit(0)
-sys.stdout.write(os.environ.get("STUB_AGY_REPLY", "{}"))
+sys.stdout.write(json.dumps(json.loads(os.environ.get("STUB_AGY_REPLIES", "{}")).get(home))
+                 if home in json.loads(os.environ.get("STUB_AGY_REPLIES", "{}"))
+                 else os.environ.get("STUB_AGY_REPLY", "{}"))
 sys.exit(0)
 '''
 
@@ -3628,8 +3633,9 @@ def agy_reply(groups: Any = None, *, status: str = "SUCCESS", turns: Any = 0,
 
 
 def agy_run(name: str, *, mode: str = "ok", reply: Any = None, version: str = "1.5.20",
-            args: Any = None, installed: bool = True, prep: Any = None, extra: Any = None):
-    root = Path(tempfile.mkdtemp(prefix=f"report-limits-agy-{name}-"))
+            args: Any = None, installed: bool = True, prep: Any = None, extra: Any = None,
+            root: Any = None):
+    root = Path(root) if root else Path(tempfile.mkdtemp(prefix=f"report-limits-agy-{name}-"))
     if installed:
         (root / "home" / ".gemini" / "antigravity-cli").mkdir(parents=True)
     argv = (["--vendor", "agy"] if args is None else list(args)) + (prep(root) if prep else [])
@@ -3662,7 +3668,7 @@ LINE_SEPARATOR = "\N{LINE SEPARATOR}"
 d81 = agy_run("81")
 gem81, third81 = agy_line(d81.stdout, "Gemini Models"), agy_line(d81.stdout, "Claude and GPT")
 check("81 agy: a clean read exits 0", d81.returncode == 0, d81.stdout + d81.stderr)
-check("81 agy: the row is the agy account", any(where == "antigravity-cli" for where, _p, _l
+check("81 agy: the user's own account prints as agy", any(where == "agy" for where, _p, _l
                                                  in pool_rows(d81.stdout)), d81.stdout)
 check("81 agy: the figures are USED, converted from agy's remaining fraction",
       " 39%" in gem81 and " 37%" in gem81 and "61%" not in gem81 and "63%" not in gem81, gem81)
@@ -3694,7 +3700,8 @@ check("82 agy --json: an unopened window is a known absence, not a gap",
 
 d83 = agy_run("83", mode="signed-out")
 check("83 agy signed out: named, with its next step",
-      "NOT checked -- agy-signed-out -- run agy once and sign in" in agy_warnings(d83.stdout),
+      "NOT checked -- agy-signed-out -- run that account's agy command (agy, agy2, ...) once and"
+      " sign in" in agy_warnings(d83.stdout),
       d83.stdout)
 check("83 agy signed out: the report stops at the prompt instead of sitting out agy's minute",
       d83.elapsed < 30, f"{d83.elapsed:.1f}s")
@@ -3766,7 +3773,7 @@ check("90 agy: a group name that could forge a line gaps that group, not its sib
 d95 = agy_run("95", reply=dict(agy_reply(), status="ERROR", error=(
     "/usage failed: not available with a Gemini API key; see https://aistudio.google.com/usage")))
 check("95 agy on a Gemini API key: a known absence, so the run stays clean",
-      d95.returncode == 0 and "antigravity-cli [agy-api-key]" in d95.stdout
+      d95.returncode == 0 and "agy [agy-api-key]" in d95.stdout
       and "aistudio" not in d95.stdout and agy_warnings(d95.stdout) == "", d95.stdout)
 d95b = agy_run("95b", reply=dict(agy_reply(), status="ERROR", error="/usage failed: backend down"))
 check("95 agy with any other ERROR is still a failed check",
@@ -3783,8 +3790,49 @@ root97 = Path(tempfile.mkdtemp(prefix="report-limits-agy-97-"))
 (root97 / "home" / ".gemini" / "antigravity-cli").write_text("not a directory", encoding="utf-8")
 d97, _, _ = run([], root=root97)
 check("97 a file where agy's directory belongs gaps; it is not 'never ran'",
-      "Antigravity antigravity-cli: NOT checked -- candidate-unreadable" in agy_warnings(d97.stdout)
+      "Antigravity agy: NOT checked -- candidate-unreadable" in agy_warnings(d97.stdout)
       and AGY_ABSENT_NOTE not in d97.stdout, d97.stdout)
+
+def agy2_prep(root: Path) -> list:
+    (root / "home" / ".agy2" / ".gemini" / "antigravity-cli").mkdir(parents=True)
+    (root / "home" / ".agy-notes").mkdir()      # an .agy* directory agy never ran in
+    return []
+
+
+def one_group(remaining: float) -> dict:
+    return agy_reply(groups=[{"name": "Gemini Models",
+                              "buckets": [agy_bucket("5h", remaining, iso(2))]}])
+
+
+root98 = Path(tempfile.mkdtemp(prefix="report-limits-agy-98-"))
+home98 = root98 / "home"
+d98 = agy_run("98", root=root98, prep=agy2_prep, extra={"STUB_AGY_REPLIES": json.dumps({
+    str(home98): one_group(0.9), str(home98 / ".agy2"): one_group(0.2)})})
+rows98 = {where: line for where, _p, line in pool_rows(d98.stdout)}
+check("98 two agy accounts: one row each, the own account as agy, the other by its directory",
+      set(rows98) == {"agy", "agy2"} and d98.returncode == 0, d98.stdout)
+check("98 two agy accounts: each row carries its own account's figure",
+      " 10%" in rows98.get("agy", "") and " 80%" in rows98.get("agy2", ""), d98.stdout)
+check("98 two agy accounts: each is read with its own HOME, and an .agy* dir agy never ran in"
+      " is not an account",
+      sorted({call["home"] for call in d98.agy_calls})
+      == sorted([str(home98), str(home98 / ".agy2")]), str(d98.agy_calls))
+
+root99 = Path(tempfile.mkdtemp(prefix="report-limits-agy-99-"))
+d99 = agy_run("99", root=root99, prep=agy2_prep, extra={"STUB_AGY_MODES": json.dumps({
+    str(root99 / "home" / ".agy2"): "signed-out"})})
+check("99 an alternate account not signed in yet gaps alone; the own account still reads",
+      "Antigravity agy2: NOT checked -- agy-signed-out" in agy_warnings(d99.stdout)
+      and " 39%" in agy_line(d99.stdout, "Gemini Models") and d99.returncode == 1, d99.stdout)
+
+root100 = Path(tempfile.mkdtemp(prefix="report-limits-agy-100-"))
+d100 = agy_run("100", root=root100, installed=False, args=[], prep=agy2_prep)
+check("100 an alternate account alone is read, and the own account's absence is not noted",
+      {where for where, _p, _l in pool_rows(d100.stdout)} == {"agy2"}
+      and AGY_ABSENT_NOTE not in d100.stdout, d100.stdout)
+d101 = agy_run("101", args=["--vendor", "codex"], prep=lambda r: agy2_prep(r) + [
+    "--codex-home", str(make_codex_home(r, ".codex101"))])
+check("101 --vendor codex never starts agy for any account", d101.agy_calls == [], d101.stdout)
 
 d91 = agy_run("91", installed=False, args=[])
 check("91 default mode, no agy: a note, never a warning",
@@ -3796,7 +3844,7 @@ check("92 --vendor agy with no agy: NOT checked, exit 1",
       and d92.returncode == 1, d92.stdout)
 d93 = agy_run("93", args=[], prep=lambda r: ["--codex-home", str(make_codex_home(r, ".codex93"))])
 where93 = {where for where, _p, _l in pool_rows(d93.stdout)}
-check("93 default mode reads agy beside Codex", {".codex93", "antigravity-cli"} <= where93
+check("93 default mode reads agy beside Codex", {".codex93", "agy"} <= where93
       and AGY_ABSENT_NOTE not in d93.stdout, d93.stdout)
 d94 = agy_run("94", args=["--vendor", "codex"],
               prep=lambda r: ["--codex-home", str(make_codex_home(r, ".codex94"))])
@@ -3820,7 +3868,7 @@ if failures:
 # The count this revision actually runs, not a floor left behind by an older one. A stale floor
 # lets every check a revision ADDED disappear while the suite still prints PASS -- 53 of them, at
 # the point this was noticed. Raise it with the suite.
-MIN_CHECKS = 1027
+MIN_CHECKS = 1065
 if checks < MIN_CHECKS:
     print(f"FAIL: only {checks} checks ran, expected at least {MIN_CHECKS}")
     sys.exit(1)

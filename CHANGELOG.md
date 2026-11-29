@@ -2,6 +2,21 @@
 
 All notable changes to `lazyants/claude-plugins` are documented here, with one exception: **`literary-translator` keeps its own changelog at [`plugins/literary-translator/CHANGELOG.md`](plugins/literary-translator/CHANGELOG.md)** — its releases after 1.1.0, and its Known limitations, live there, and the `[literary-translator 1.1.0]` entry below is frozen rather than continued. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning is per-plugin, not repo-wide.
 
+## [multi-profile-plugins 1.8.0] — 2026-11-29
+
+### Added
+
+- `code-limit` reads every Antigravity CLI (`agy`) account: the one a plain `agy` uses, and each
+  second account kept in a `~/.agy*` HOME that has a `.gemini/antigravity-cli` folder. Each is
+  read with its own `HOME`, which is how agy itself tells accounts apart.
+- The WHERE column names agy accounts by the command that runs them: `agy` for your own,
+  `agy2` for `~/.agy2`. It used to print `antigravity-cli`, which every account's folder is
+  called.
+- New skill `multi-profile-agy`: how to run a second agy account with its own HOME and an `agy2`
+  shim. On macOS the first account's token is one Keychain item with a fixed name, so the second
+  account keeps its token in a file in its own HOME; the skill warns never to link `~/Library`
+  there, and shows how to share global rules, plugins and MCP servers, and agent memory.
+
 ## [multi-profile-plugins 1.7.0] — 2026-11-29
 
 ### Added

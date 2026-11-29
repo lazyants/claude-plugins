@@ -285,12 +285,19 @@ itself, pinned inside `[mcp_servers.*.env]`, which re-enters the base home from 
 while the CLI that spawned it stays correctly isolated. A second skill covers that, with its own
 health check.
 
+The Antigravity CLI (`agy`) has no profile variable at all: it finds its account under `HOME`. A
+third skill sets up a second `agy` account with a HOME of its own (`~/.agy2`, run through an `agy2`
+shim). On macOS that account's token goes to a file in its own HOME, because the first account's
+Keychain item has a fixed name; the skill says what never to link (`~/Library`) and how to share
+global rules, plugins and agent memory between the two.
+
 Trigger phrases: "corrupted installLocation", "claude plugin across profiles", "CLAUDE_CONFIG_DIR
 profiles", "plugin deleted in one profile", "multi-profile plugins", "CODEX_HOME", "second codex
-account", "codex profile reads the wrong home", "how much usage limit is left", "when does my limit
+account", "codex profile reads the wrong home", "second agy account", "how much usage limit is left", "when does my limit
 reset", "codex reset vouchers", "claude reset vouchers" — full lists in
 `plugins/multi-profile-plugins/skills/multi-profile-plugins/SKILL.md`,
-`.../skills/multi-profile-codex/SKILL.md`, and `.../skills/code-limits/SKILL.md`.
+`.../skills/multi-profile-codex/SKILL.md`, `.../skills/multi-profile-agy/SKILL.md`, and
+`.../skills/code-limits/SKILL.md`.
 
 ### Profiles and diagnostics
 
@@ -310,7 +317,7 @@ reset", "codex reset vouchers", "claude reset vouchers" — full lists in
   sibling (`~/.codex` is a substring of `~/.codex2`) and a `startswith` test then misses the real
   pins, which sit mid-string inside `:`-joined paths and JSON blobs.
 - **The usage-limit skill** (`skills/code-limits/`) — one report covering every Claude Code profile,
-  every Codex home and the Antigravity CLI (`agy`) account, as a single table -- one row per account, its five-hour and weekly figures side by
+  every Codex home and every Antigravity CLI (`agy`) account (`agy`, `agy2`, …), as a single table -- one row per account, its five-hour and weekly figures side by
   side, ordered by account name so a profile's rows sit together and stay put between runs -- in
   colour when it is looking at a terminal. Claude Code is read live by default, falling back to its
   on-disk usage cache only when the live read comes back empty (`--live` makes the same call and

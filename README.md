@@ -12,7 +12,7 @@ Public plugins for [Claude Code](https://claude.com/claude-code). Choose a plugi
 | [`cc-usage-coach`](#cc-usage-coach--v110) | 1.1.0 | Explain your Claude Code usage and suggest ways to spend fewer tokens. |
 | [`enduser-handbook`](#enduser-handbook--v1190) | 1.19.0 | Write and maintain a user handbook with screenshots from the running app. |
 | [`literary-translator`](#literary-translator--v12221) | 1.222.1 | Translate books with a shared glossary, review, and resumable work. |
-| [`multi-profile-plugins`](#multi-profile-plugins--v170) | 1.7.0 | Diagnose Claude/Codex profile isolation and report usage limits across accounts. |
+| [`multi-profile-plugins`](#multi-profile-plugins--v180) | 1.8.0 | Diagnose Claude/Codex profile isolation and report usage limits across accounts. |
 | [`software-localizer`](#software-localizer--v0100) | 0.10.0 | Translate application strings or audit existing translations. |
 
 ## Install / update / uninstall
@@ -79,11 +79,11 @@ Translates and reviews books in segments, with consistent names, configurable ve
 
 [Setup, workflow, and limitations](docs/plugin-guide.md#literary-translator) · [Skill](plugins/literary-translator/skills/literary-translator/SKILL.md)
 
-## `multi-profile-plugins` — v1.7.0
+## `multi-profile-plugins` — v1.8.0
 
 Ask: “Check my Claude and Codex profiles,” or “How much usage limit is left?”
 
-Diagnoses shared plugin stores and configuration paths that cross profile boundaries. Includes read-only health checks and the `code-limit` usage report for Claude Code, Codex and the Antigravity CLI (`agy`), with JSON output, vendor filters and an optional one-token quota check when Claude statistics are throttled. Usage windows follow the account's reported limits. Profile migrations remain manual; the report never redeems reset vouchers.
+Diagnoses shared plugin stores and configuration paths that cross profile boundaries. Includes read-only health checks, a guide to running a second Antigravity CLI (`agy`) account, and the `code-limit` usage report for Claude Code, Codex and every `agy` account, with JSON output, vendor filters and an optional one-token quota check when Claude statistics are throttled. Usage windows follow the account's reported limits. Profile migrations remain manual; the report never redeems reset vouchers.
 
 [Profiles, diagnostics, and usage reports](docs/plugin-guide.md#multi-profile-plugins)
 
