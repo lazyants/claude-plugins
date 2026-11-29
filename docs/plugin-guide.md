@@ -309,20 +309,23 @@ reset", "codex reset vouchers", "claude reset vouchers" — full lists in
   …) resolve to a shared target. Matching is boundary-aware: a substring test false-positives every
   sibling (`~/.codex` is a substring of `~/.codex2`) and a `startswith` test then misses the real
   pins, which sit mid-string inside `:`-joined paths and JSON blobs.
-- **The usage-limit skill** (`skills/code-limits/`) — one report covering every Claude Code profile
-  and Codex home, as a single table -- one row per account, its five-hour and weekly figures side by
+- **The usage-limit skill** (`skills/code-limits/`) — one report covering every Claude Code profile,
+  every Codex home and the Antigravity CLI (`agy`) account, as a single table -- one row per account, its five-hour and weekly figures side by
   side, ordered by account name so a profile's rows sit together and stay put between runs -- in
   colour when it is looking at a terminal. Claude Code is read live by default, falling back to its
   on-disk usage cache only when the live read comes back empty (`--live` makes the same call and
   never falls back); Codex is read live over `codex app-server`'s `account/rateLimits/read` JSON-RPC
-  call. It opens with the "usage limit reset" vouchers of each Claude Code profile read live and
+  call; agy is read from its own `agy -p /usage --output-format json` answer, which starts no model
+  turn (the report refuses agy versions before 1.1.11, where it would). It opens with the "usage
+  limit reset" vouchers of each Claude Code profile read live and
   each Codex home — how many each has, and the title and expiry of the one available there, since a
   voucher lapses whether or not anyone looks. It never redeems one. An install step puts the same
   report on `PATH` as `code-limit`, as a shim that runs the shipped script rather than a second copy
   of it.
-  Independent profiles are read in parallel, with up to eight readers across both vendors and
-  stable report order; aliases of the same home are serialized.
-  `--vendor claude` or `--vendor codex` selects one service; `--json` exposes current observations
+  Independent profiles are read in parallel, with up to eight readers across all three vendors
+  and stable report order; aliases of the same home are serialized.
+  `--vendor claude`, `--vendor codex` or `--vendor agy` selects one service; a machine where agy
+  has never run gets a note, not a failure; `--json` exposes current observations
   without parsing the table. Actual reported windows determine the constraints, including accounts
   with only a weekly window. With explicit `--quota-probe`, a Claude statistics HTTP 429 triggers
   one native-style quota check with `max_tokens: 1`, labelled `headers`; this can consume usage.

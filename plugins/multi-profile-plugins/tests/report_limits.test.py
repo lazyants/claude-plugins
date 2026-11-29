@@ -113,6 +113,40 @@ sys.stdout.flush()
 sys.exit(int(os.environ.get("STUB_CLAUDE_VERSION_RC", "0")))
 '''
 
+STUB_AGY = '''#!/usr/bin/env python3
+"""Stand-in for the Antigravity CLI: answers --version and the /usage print-mode read."""
+import json, os, sys, time
+
+record = os.environ.get("STUB_AGY_RECORD")
+if record:
+    with open(record, "a", encoding="utf-8") as handle:
+        print(json.dumps({"argv": sys.argv[1:],
+                          "no_update": os.environ.get("AGY_CLI_DISABLE_AUTO_UPDATE")}),
+              file=handle)
+mode = os.environ.get("STUB_AGY_MODE", "ok")
+if sys.argv[1:] == ["--version"]:
+    if mode == "version-fail":
+        sys.exit(1)
+    sys.stdout.write(os.environ.get("STUB_AGY_VERSION", "1.5.20") + "\\n")
+    sys.exit(0)
+# Whatever agy prints on stderr is never the report's to repeat; a sentinel rides along on it.
+sys.stderr.write("diagnostic noise " + os.environ.get("STUB_AGY_STDERR", "") + "\\n")
+sys.stderr.flush()
+if mode == "signed-out":
+    sys.stderr.write("Authentication required. Please visit the URL to log in:\\n")
+    sys.stderr.flush()
+    time.sleep(60)
+    sys.exit(1)
+if mode == "silent":
+    time.sleep(60)
+    sys.exit(0)
+if mode == "garbage":
+    sys.stdout.write("Gemini Models\\tWeekly Limit Remaining\\t63%\\n")
+    sys.exit(0)
+sys.stdout.write(os.environ.get("STUB_AGY_REPLY", "{}"))
+sys.exit(0)
+'''
+
 STUB_CODEX = '''#!/usr/bin/env python3
 """Stand-in for `codex app-server`: records what it was sent, replies as the mode dictates."""
 import json, os, sys
@@ -409,7 +443,7 @@ def install_stub(root: Path) -> Path:
     bindir = root / "bin"
     bindir.mkdir(parents=True, exist_ok=True)
     for name, body in (("codex", STUB_CODEX), ("security", STUB_SECURITY),
-                       ("claude", STUB_CLAUDE)):
+                       ("claude", STUB_CLAUDE), ("agy", STUB_AGY)):
         # A stub with a syntax error exits non-zero, which is exactly what the failure it stands
         # in for looks like. Compile it here so a broken fixture cannot pass as a real result.
         compile(body, f"<stub {name}>", "exec")
@@ -3565,6 +3599,210 @@ with tempfile.TemporaryDirectory() as tmp:
     check("80 --live: a 500 is never called rate-limited", "rate-limited" not in done80c.stdout,
           done80c.stdout)
 
+# --- Antigravity CLI (agy) --------------------------------------------------------------------
+# Each case gets a root of its own: the sandbox HOME is per-root, and an agy directory planted in a
+# shared one would make every later case read agy too.
+
+AGY_EPOCH = "1970-01-01T00:00:00Z"
+AGY_ABSENT_NOTE = ("Antigravity: agy has never run here (no ~/.gemini/antigravity-cli)"
+                   " -- not checked")
+
+
+def agy_bucket(window: str, remaining: Any, reset: Any) -> dict:
+    return {"id": f"x-{window}", "name": f"{window} limit remaining", "window": window,
+            "remaining_fraction": remaining, "reset_time": reset}
+
+
+def agy_reply(groups: Any = None, *, status: str = "SUCCESS", turns: Any = 0,
+              command: str = "usage") -> dict:
+    if groups is None:
+        groups = [
+            {"name": "Gemini Models", "buckets": [agy_bucket("weekly", 0.63, iso(144)),
+                                                  agy_bucket("5h", 0.61, iso(3))]},
+            {"name": "Claude and GPT models", "buckets": [agy_bucket("weekly", 1, AGY_EPOCH),
+                                                          agy_bucket("5h", 1, AGY_EPOCH)]},
+        ]
+    return {"conversation_id": "", "status": status, "response": "", "num_turns": turns,
+            "usage": {"total_tokens": 0},
+            "command": {"name": command, "data": {"groups": groups}}}
+
+
+def agy_run(name: str, *, mode: str = "ok", reply: Any = None, version: str = "1.5.20",
+            args: Any = None, installed: bool = True, prep: Any = None, extra: Any = None):
+    root = Path(tempfile.mkdtemp(prefix=f"report-limits-agy-{name}-"))
+    if installed:
+        (root / "home" / ".gemini" / "antigravity-cli").mkdir(parents=True)
+    argv = (["--vendor", "agy"] if args is None else list(args)) + (prep(root) if prep else [])
+    calls = root / "agy-calls.jsonl"
+    env = {"STUB_AGY_MODE": mode, "STUB_AGY_VERSION": version,
+           "STUB_AGY_REPLY": json.dumps(agy_reply() if reply is None else reply),
+           "STUB_AGY_STDERR": SENTINEL_TOKEN, "STUB_AGY_RECORD": str(calls)}
+    env.update(extra or {})
+    started = datetime.datetime.now()
+    done, _, _ = run(argv, root=root, extra_env=env)
+    done.elapsed = (datetime.datetime.now() - started).total_seconds()
+    done.agy_calls = ([json.loads(line) for line in calls.read_text(encoding="utf-8").splitlines()]
+                      if calls.exists() else [])
+    # The stub writes a sentinel on stderr on every /usage run: none of it may reach the page.
+    assert_no_secret(f"{name} agy", done.stdout, done.stderr)
+    return done
+
+
+def agy_line(stdout: str, family: str) -> str:
+    lines = [line for _where, _pool, line in pool_rows(stdout) if family in line]
+    return lines[0] if len(lines) == 1 else ""
+
+
+def agy_warnings(stdout: str) -> str:
+    return stdout.split("\nwarnings", 1)[1] if "\nwarnings" in stdout else ""
+
+
+LINE_SEPARATOR = "\N{LINE SEPARATOR}"
+
+d81 = agy_run("81")
+gem81, third81 = agy_line(d81.stdout, "Gemini Models"), agy_line(d81.stdout, "Claude and GPT")
+check("81 agy: a clean read exits 0", d81.returncode == 0, d81.stdout + d81.stderr)
+check("81 agy: the row is the agy account", any(where == "antigravity-cli" for where, _p, _l
+                                                 in pool_rows(d81.stdout)), d81.stdout)
+check("81 agy: the figures are USED, converted from agy's remaining fraction",
+      " 39%" in gem81 and " 37%" in gem81 and "61%" not in gem81 and "63%" not in gem81, gem81)
+check("81 agy: the epoch reset reads as a window nothing has opened",
+      third81.count("unopened") == 2 and "1970" not in d81.stdout and "ago" not in third81,
+      third81)
+check("81 agy: the version is read, then exactly the frozen /usage argv",
+      [call["argv"] for call in d81.agy_calls] == [["--version"], list(R._AGY_USAGE[1:])],
+      str(d81.agy_calls))
+check("81 agy: the frozen argv overrides a saved disableSlashCommands",
+      R._AGY_USAGE[1:3] == ("--settings", '{"disableSlashCommands":false}'), str(R._AGY_USAGE))
+check("81 agy: neither call may start a self-update",
+      [call["no_update"] for call in d81.agy_calls] == ["true", "true"], str(d81.agy_calls))
+check("81 agy: the report says what reading agy does", "agy -p /usage" in d81.stdout, d81.stdout)
+
+d82 = agy_run("82", args=["--vendor", "agy", "--json"])
+try:
+    j82 = json.loads(d82.stdout)
+except ValueError:
+    j82 = {}
+p82 = (j82.get("profiles") or [{}])[0]
+r82 = {(r["family"], r["window"]): r for r in p82.get("records", [])}
+check("82 agy --json: the observation is tagged agy", p82.get("vendor") == "agy", d82.stdout)
+check("82 agy --json: a used percentage, not the remaining one",
+      abs(r82.get(("Gemini Models", "5h"), {}).get("percent", -1) - 39.0) < 1e-6, d82.stdout)
+check("82 agy --json: an unopened window is a known absence, not a gap",
+      r82.get(("Claude and GPT models", "5h"), {}).get("state") == "known-no-current-value",
+      d82.stdout)
+
+d83 = agy_run("83", mode="signed-out")
+check("83 agy signed out: named, with its next step",
+      "NOT checked -- agy-signed-out -- run agy once and sign in" in agy_warnings(d83.stdout),
+      d83.stdout)
+check("83 agy signed out: the report stops at the prompt instead of sitting out agy's minute",
+      d83.elapsed < 30, f"{d83.elapsed:.1f}s")
+check("83 agy signed out: the CLI's own prompt is not repeated",
+      "Authentication required" not in d83.stdout + d83.stderr, d83.stdout)
+check("83 agy signed out: exits 1", d83.returncode == 1, f"rc={d83.returncode}")
+
+d84 = agy_run("84", version="1.1.10")
+check("84 agy below 1.1.11: refused before /usage is ever sent",
+      "agy-outdated" in agy_warnings(d84.stdout)
+      and [call["argv"] for call in d84.agy_calls] == [["--version"]],
+      d84.stdout + str(d84.agy_calls))
+d85 = agy_run("85", version="1.1.11")
+check("85 agy at exactly 1.1.11: read", d85.returncode == 0 and len(d85.agy_calls) == 2,
+      d85.stdout + str(d85.agy_calls))
+d85b = agy_run("85b", version="antigravity version unknown")
+check("85 agy with an unreadable version: agy-failed, and /usage is never sent",
+      "agy-failed" in agy_warnings(d85b.stdout) and len(d85b.agy_calls) == 1,
+      d85b.stdout + str(d85b.agy_calls))
+
+for label, kwargs, token in (
+        ("an agent turn was taken", {"reply": agy_reply(turns=1)}, "agy-protocol-error"),
+        ("num_turns is a bool", {"reply": agy_reply(turns=False)}, "agy-protocol-error"),
+        ("another command answered", {"reply": agy_reply(command="credits")},
+         "agy-protocol-error"),
+        ("the reply is not JSON", {"mode": "garbage"}, "agy-protocol-error"),
+        ("agy answered ERROR", {"reply": agy_reply(status="ERROR")}, "agy-failed"),
+        ("agy --version failed", {"mode": "version-fail"}, "agy-failed"),
+        ("agy never answered", {"mode": "silent",
+                                "extra": {"CODE_LIMITS_APPSERVER_TIMEOUT": "2"}}, "agy-failed"),
+        ("groups is not a list", {"reply": dict(agy_reply(), command={
+            "name": "usage", "data": {"groups": {"name": "x"}}})}, "payload-malformed"),
+        ("no groups at all", {"reply": agy_reply(groups=[])}, "payload-malformed")):
+    d86 = agy_run("86", **kwargs)
+    check(f"86 agy, {label}: NOT checked as {token}",
+          f"NOT checked -- {token}" in agy_warnings(d86.stdout) and d86.returncode == 1,
+          d86.stdout)
+    check(f"86 agy, {label}: no row pretends to be a reading",
+          not any("%" in line for _w, _p, line in pool_rows(d86.stdout)), d86.stdout)
+
+d87 = agy_run("87", reply=agy_reply(groups=[{"name": "Gemini Models", "buckets": [
+    agy_bucket("weekly", 1.5, iso(10)), agy_bucket("5h", 0.5, iso(2))]}]))
+line87 = agy_line(d87.stdout, "Gemini Models")
+check("87 agy: an out-of-range fraction gaps its own cell only",
+      "[field-malformed]" in line87 and " 50%" in line87 and d87.returncode == 1, d87.stdout)
+for label, raw in (("null", None), ("empty", ""), ("a forbidden character", "5h" + LINE_SEPARATOR)):
+    d87b = agy_run("87b", reply=agy_reply(groups=[{"name": "Gemini Models", "buckets": [
+        dict(agy_bucket("5h", 0.5, iso(2)), window=raw), agy_bucket("weekly", 0.75, iso(9))]}]))
+    line87b = agy_line(d87b.stdout, "Gemini Models")
+    check(f"87 agy: a bucket whose window is {label} gaps instead of reporting",
+          "[field-malformed]" in line87b and " 25%" in line87b and d87b.returncode == 1
+          and LINE_SEPARATOR not in d87b.stdout, d87b.stdout)
+d88 = agy_run("88", reply=agy_reply(groups=[{"name": "Gemini Models", "buckets": [
+    agy_bucket("5h", 0.5, AGY_EPOCH)]}]))
+check("88 agy: a drawn-on window with the no-window reset time is malformed",
+      "[field-malformed]" in agy_line(d88.stdout, "Gemini Models"), d88.stdout)
+d89 = agy_run("89", reply=agy_reply(groups=[{"name": "Gemini Models", "buckets": [
+    agy_bucket("5h", 0.8, iso(-2))]}]))
+check("89 agy: a past reset reads as the PREVIOUS window, and stays a clean run",
+      "ago" in agy_line(d89.stdout, "Gemini Models") and "[stale-after-reset]" in d89.stdout
+      and d89.returncode == 0, d89.stdout)
+d90 = agy_run("90", reply=agy_reply(groups=[{"name": "Gem" + LINE_SEPARATOR + "ini", "buckets": [
+    agy_bucket("5h", 0.5, iso(2))]}, {"name": "Gemini Models", "buckets": [
+    agy_bucket("5h", 0.25, iso(2))]}]))
+check("90 agy: a group name that could forge a line gaps that group, not its siblings",
+      "[field-malformed]" in d90.stdout and LINE_SEPARATOR not in d90.stdout
+      and " 75%" in agy_line(d90.stdout, "Gemini Models"), d90.stdout)
+
+d95 = agy_run("95", reply=dict(agy_reply(), status="ERROR", error=(
+    "/usage failed: not available with a Gemini API key; see https://aistudio.google.com/usage")))
+check("95 agy on a Gemini API key: a known absence, so the run stays clean",
+      d95.returncode == 0 and "antigravity-cli [agy-api-key]" in d95.stdout
+      and "aistudio" not in d95.stdout and agy_warnings(d95.stdout) == "", d95.stdout)
+d95b = agy_run("95b", reply=dict(agy_reply(), status="ERROR", error="/usage failed: backend down"))
+check("95 agy with any other ERROR is still a failed check",
+      "NOT checked -- agy-failed" in agy_warnings(d95b.stdout) and d95b.returncode == 1,
+      d95b.stdout)
+
+d96 = agy_run("96", reply=agy_reply(groups=[{"name": "Claude and GPT models", "buckets": []},
+    {"name": "Gemini Models", "buckets": [agy_bucket("5h", 0.5, iso(2))]}]))
+check("96 agy: a model group with no buckets gaps beside a readable sibling",
+      "groups[0] [payload-malformed]" in agy_warnings(d96.stdout) and d96.returncode == 1
+      and " 50%" in agy_line(d96.stdout, "Gemini Models"), d96.stdout)
+root97 = Path(tempfile.mkdtemp(prefix="report-limits-agy-97-"))
+(root97 / "home" / ".gemini").mkdir(parents=True)
+(root97 / "home" / ".gemini" / "antigravity-cli").write_text("not a directory", encoding="utf-8")
+d97, _, _ = run([], root=root97)
+check("97 a file where agy's directory belongs gaps; it is not 'never ran'",
+      "Antigravity antigravity-cli: NOT checked -- candidate-unreadable" in agy_warnings(d97.stdout)
+      and AGY_ABSENT_NOTE not in d97.stdout, d97.stdout)
+
+d91 = agy_run("91", installed=False, args=[])
+check("91 default mode, no agy: a note, never a warning",
+      AGY_ABSENT_NOTE in d91.stdout and "Antigravity" not in agy_warnings(d91.stdout)
+      and d91.agy_calls == [], d91.stdout)
+d92 = agy_run("92", installed=False)
+check("92 --vendor agy with no agy: NOT checked, exit 1",
+      "Antigravity: no candidates found -- NOT checked" in agy_warnings(d92.stdout)
+      and d92.returncode == 1, d92.stdout)
+d93 = agy_run("93", args=[], prep=lambda r: ["--codex-home", str(make_codex_home(r, ".codex93"))])
+where93 = {where for where, _p, _l in pool_rows(d93.stdout)}
+check("93 default mode reads agy beside Codex", {".codex93", "antigravity-cli"} <= where93
+      and AGY_ABSENT_NOTE not in d93.stdout, d93.stdout)
+d94 = agy_run("94", args=["--vendor", "codex"],
+              prep=lambda r: ["--codex-home", str(make_codex_home(r, ".codex94"))])
+check("94 --vendor codex never starts agy", d94.agy_calls == []
+      and "Antigravity" not in d94.stdout, d94.stdout)
+
 # Moved to the end: a check over every token the suite RENDERED must run after the last case, or
 # the diagnostics a later case renders are never compared against the enum.
 check("24 every diagnostic this suite actually RENDERED is a member of the enum",
@@ -3582,7 +3820,7 @@ if failures:
 # The count this revision actually runs, not a floor left behind by an older one. A stale floor
 # lets every check a revision ADDED disappear while the suite still prints PASS -- 53 of them, at
 # the point this was noticed. Raise it with the suite.
-MIN_CHECKS = 744
+MIN_CHECKS = 1027
 if checks < MIN_CHECKS:
     print(f"FAIL: only {checks} checks ran, expected at least {MIN_CHECKS}")
     sys.exit(1)

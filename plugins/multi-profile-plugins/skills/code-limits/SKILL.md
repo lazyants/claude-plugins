@@ -2,22 +2,25 @@
 name: code-limits
 description: >-
   Report remaining usage allowances, reset timing and reset vouchers across Claude Code
-  CLAUDE_CONFIG_DIR profiles and Codex CODEX_HOME profiles. Use when asked which account has
+  CLAUDE_CONFIG_DIR profiles, Codex CODEX_HOME profiles and the Antigravity CLI (agy) account.
+  Use when asked which account has
   the most allowance left or when limits reset. Ships scripts/report_limits.py, installable
   as code-limit: live Claude statistics, optional one-token quota-header fallback, cached
-  observations with provenance, live Codex account/rateLimits/read, JSON and vendor filters.
+  observations with provenance, live Codex account/rateLimits/read, agy's local /usage
+  answer, JSON and vendor filters.
   Discovers actual windows rather than assuming every plan has a five-hour limit. Plugin-store
   isolation and profile configuration belong to the sibling skills.
 ---
 
-# Usage-limit report across Claude Code and Codex profiles
+# Usage-limit report across Claude Code, Codex and Antigravity CLI
 
 ## What it covers
 
 One report across every usage-limit pool this machine draws on: every discovered Claude Code
-profile under `~/.claude*` and every discovered Codex home under `~/.codex*`.
+profile under `~/.claude*`, every discovered Codex home under `~/.codex*`, and the Antigravity CLI
+(`agy`) account kept under `~/.gemini/antigravity-cli`.
 
-Independent profiles are read in parallel, with up to eight readers across both vendors. The
+Independent profiles are read in parallel, with up to eight readers across all three vendors. The
 report keeps its usual order regardless of which request finishes first. Repeated paths and
 symlinks to the same home are read one at a time so their Codex app-servers cannot race database
 migrations. Claude Code's version is read once before the parallel requests start.
@@ -95,8 +98,8 @@ move because some other account's window rolled over.
 ## Two sources, different in kind
 
 The Claude Code side and the Codex side are read differently, and every row says which in its
-last column: `live` for Codex, `api` for a Claude Code row the live read answered, and the
-cache's age for a Claude Code row that fell back to it.
+last column: `live` for Codex and for agy, `api` for a Claude Code row the live read answered,
+and the cache's age for a Claude Code row that fell back to it.
 
 ### Optional quota-header fallback and machine output
 
@@ -129,7 +132,9 @@ a current network observation and remains permitted under `--live`; disk-cache f
 not. Reset vouchers are `not reported` because the check does not return them. Without
 `--quota-probe`, the existing GET-only behavior is unchanged.
 
-`--vendor claude` skips Codex discovery and app-server startup; `--vendor codex` skips Claude.
+`--vendor claude` skips Codex discovery and app-server startup; `--vendor codex` skips Claude;
+`--vendor agy` reads only the Antigravity CLI, and `--vendor claude` or `--vendor codex` never
+starts agy.
 `--json` emits one object with `schema_version: 1`, `observed_at`, `quota_probe_model`, `profiles`,
 `warnings` and `notes`. Each profile has `vendor`, its absolute `path`, `state`, `diagnostic` and
 `records`. A record includes `name`, `family`, `window`, `percent`, `resets_at`, `kind`, `source`,
@@ -183,6 +188,31 @@ unsubscribed. An absent cache is reported as an absent cache.
 sends it the handshake needed to call `account/rateLimits/read` and reads the reply. There is no
 cache to fall back to on the Codex side -- the number is current at the moment it is read.
 
+**The Antigravity CLI answers locally.** The report runs one frozen command,
+`agy --settings '{"disableSlashCommands":false}' -p /usage --output-format json`, and parses the
+structured reply: one row per model group (for example `Gemini Models`, `Claude and GPT models`),
+with its `5h` and `weekly` windows. agy reports the fraction LEFT; the report prints what is USED,
+like every other row. A window agy has not opened yet (reset time at the Unix epoch, nothing
+used) reads `unopened`.
+
+- **No model turn, ever.** Since agy 1.1.11, print mode answers `/usage` itself. The report reads
+  `agy --version` first and refuses an older CLI (`agy-outdated`), because an older one would send
+  "/usage" to the model as a prompt. The `--settings` override is per run and never saved; it keeps
+  a saved `disableSlashCommands: true` from doing the same. A reply is accepted only with
+  `num_turns` exactly 0 and the command named `usage`; anything else is `agy-protocol-error`.
+- **Signed out.** A signed-out agy prints a sign-in prompt and waits a minute for a browser. The
+  report sees the prompt on stderr, stops agy at once and reports `agy-signed-out`. Nothing else
+  agy prints on stderr is shown.
+- **One account.** agy has no profile variable: `GEMINI_CLI_HOME` belongs to Gemini CLI, and agy
+  ignores it. The report reads the account a plain `agy` uses. When `~/.gemini/antigravity-cli` is
+  absent, agy has never run on the machine, so default mode prints a note and keeps the exit
+  status; `--vendor agy` treats the same absence as `NOT checked` and exits 1.
+- **Gemini API key.** agy on a `GEMINI_API_KEY` has no account quota, and its `/usage` answers
+  with an error. The report notes it as `agy-api-key`, a known absence, and keeps the exit status.
+- **Other failures.** A CLI that cannot start, does not answer within
+  `CODE_LIMITS_APPSERVER_TIMEOUT` seconds (default 45), or replies `ERROR` for any other reason
+  is `agy-failed`.
+
 ## stale-after-reset
 
 A window whose `resets_at` (or `resetsAt`) has already passed describes the PREVIOUS window --
@@ -191,7 +221,7 @@ reads how long ago that window reset (`14h ago`) and is dimmed beside whatever c
 share its row. One legend line under the table carries the `[stale-after-reset]` token and names
 what the cell's age means; it is printed only when such a cell is actually on the page. The two
 lines disclosing that reading Codex starts its app-server are their own footer, printed only when
-a Codex home was actually examined this run.
+a Codex home was actually examined this run; the agy footer follows the same rule.
 
 ## Claude Code live reads: default mode and `--live`
 
@@ -242,6 +272,11 @@ migrates its own state databases under each `CODEX_HOME` exactly as any other `c
 does. Measured around a single `account/rateLimits/read` call against one home: 5 516 files
 before, 5 521 after -- new `-wal`/`-shm` companions and migrated sqlite state. Contention with a
 Codex client running concurrently against the same home is an accepted, unmeasured risk.
+
+Reading agy runs the CLI twice (`--version`, then `/usage`). Measured on agy 1.5.17, the `/usage`
+run writes one session log under `~/.gemini/antigravity-cli/log`, as any `agy` session does, and
+`--version` writes none. Both runs set `AGY_CLI_DISABLE_AUTO_UPDATE=true`, the variable the
+Homebrew wrapper sets to keep agy from updating itself.
 
 A run that reaches the live read for at least one Claude Code profile spawns `claude --version`
 once, to learn which version to put in the User-Agent (about 10 ms; it writes nothing). If that
@@ -334,10 +369,11 @@ integer, is a shape the schema does not permit, and that still gaps the row and 
 
 ## Exit contract
 
-Exit 0 only when every candidate (each `~/.claude*` profile, each `~/.codex*` home) and every
-record within it reached one of two terminal states: `reported` or `known-no-current-value`. Any
-gap -- an unreadable candidate, a malformed field, a failed RPC, a child process that never
-replies -- means exit 1, with a warning naming which check did not run.
+Exit 0 only when every candidate (each `~/.claude*` profile, each `~/.codex*` home, the agy
+account) and every record within it reached one of two terminal states: `reported` or
+`known-no-current-value`. Any gap -- an unreadable candidate, a malformed field, a failed RPC, a
+child process that never replies -- means exit 1, with a warning naming which check did not run.
+The one absence that does not gap is agy never having run on the machine, in default mode only.
 
 ## Invocation
 
