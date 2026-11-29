@@ -7,7 +7,7 @@ For installation and current versions, use the main README.
 
 Applies documented opt-outs for telemetry, error reporting, analytics, feedback surveys and related
 data collection across installed AI CLIs and IDEs, Vercel CLI and its Claude Code plugin, and macOS
-/ Windows / Linux privacy controls. One skill, seventeen vendor entries, data-driven. Automated
+/ Windows / Linux privacy controls. One skill, eighteen vendor entries, data-driven. Automated
 checks guard vendor schemas, platform paths, installation markers and helper behavior. Notes and
 platform limits are surfaced before changes; settings edits wait until the app is stopped, and Codex
 analytics covers existing profile overlays as well as the main config.
@@ -26,6 +26,7 @@ Trigger phrases: "disable telemetry", "opt out of telemetry", "privacy mode", et
 | Cursor | darwin | manual only — Cmd+Shift+J → Privacy Mode |
 | Cursor CLI (`cursor-agent`) | any | manual only — account-level Privacy Mode |
 | Google Antigravity | darwin, linux, win32 | settings.json + separate AI-training controls (see vendor sources) |
+| Google Antigravity CLI (`agy`) | darwin, linux, win32 | settings.json (feedback survey) + manual `/config` → Enable Telemetry |
 | VS Code | darwin, linux, win32 | platform-specific settings.json (Copilot extension does not inherit) |
 | PhpStorm | darwin | manual only — Settings → Tools → Usage Statistics |
 | Vercel CLI | any | `vercel telemetry disable` (persistent) + `VERCEL_TELEMETRY_DISABLED=1` (per-run) |
@@ -54,6 +55,11 @@ Trigger phrases: "disable telemetry", "opt out of telemetry", "privacy mode", et
 - **VS Code and Antigravity:** quit the app before settings edits; a failed process check defers the
   edit. Editor telemetry and AI-training controls are separate; follow the vendor's current
   instructions for both.
+- **Antigravity CLI (`agy`):** Enable Telemetry is saved with your Google account, not in a file,
+  so the skill asks you to turn it off in `/config`; it edits only `showFeedbackSurvey`. Google
+  stopped serving Gemini CLI for Google AI Pro, Ultra and free individual accounts on 2026-06-18
+  and moved them to `agy`; the
+  Gemini CLI entry now also turns off its usage statistics (`privacy.usageStatisticsEnabled`).
 - **Vercel CLI:** the subcommand `vercel telemetry disable` is persistent;
   `VERCEL_TELEMETRY_DISABLED=1` is per-run only and does **not** change the persisted status
   reported by `vercel telemetry status`. The skill applies both so you're covered either way.

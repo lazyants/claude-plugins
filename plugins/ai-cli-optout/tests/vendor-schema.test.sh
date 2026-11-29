@@ -244,6 +244,8 @@ cat > "$FIXTURE_DIR/bin/pgrep" <<'EOF'
 [ -z "${FIXTURE_PROCESS_ERROR:-}" ] || exit "$FIXTURE_PROCESS_ERROR"
 if [ "$1" = "-ix" ]; then
   printf '%s\n' "${FIXTURE_PROCESSES:-}" | grep -Eiq "^($2)$"
+elif [ "$1" = "-x" ]; then
+  printf '%s\n' "${FIXTURE_PROCESSES:-}" | grep -Eq "^($2)$"
 else
   printf '%s\n' "${FIXTURE_PROCESSES:-}" | grep -Eiq "$2"
 fi
@@ -346,6 +348,42 @@ assert "Antigravity separates future collection from historical deletion" jq -e 
     (.ui_path | contains("antigravity-support@google.com"))) and
    any(.manual_only_items[]; .name == "Crash-history inventory requires runtime path inspection") and
    ((. | tostring | contains("EMAIL-ONLY")) | not)' "$VENDORS_DIR/antigravity.json"
+
+# Antigravity CLI: the account-side telemetry switch must stay a manual step. The published
+# settings schema says the CLI never reads an enableTelemetry key and deletes it on save, so a
+# file edit for it would report an opt-out that did not happen.
+assert "Antigravity CLI never writes the account-side telemetry key" jq -e \
+  '[.settings_files[].edits[].key] == ["showFeedbackSurvey"] and
+   ([.settings_files[].path] == ["~/.gemini/antigravity-cli/settings.json"]) and
+   any(.manual_only_items[]; .ui_path | contains("/config") and contains("Enable Telemetry")) and
+   ([.. | objects | .key? // empty] | index("enableTelemetry") | not)' "$VENDORS_DIR/antigravity-cli.json"
+assert "Antigravity CLI detection never uses the shared ~/.gemini tree" jq -e \
+  '.detect_cmd == "agy" and all(.detect_paths[]; startswith("~/.gemini") | not)' \
+  "$VENDORS_DIR/antigravity-cli.json"
+assert_eq "Antigravity CLI Homebrew binary name recognized on macOS" 0 \
+  "$(process_status antigravity-cli darwin antigravity; echo $?)"
+# On Linux `antigravity` is the legacy IDE's process (the antigravity vendor matches it), and the
+# CLI installs only as `agy` there: a running IDE must not block the CLI's settings edit.
+assert_eq "Antigravity CLI ignores the legacy Linux IDE process" 1 \
+  "$(process_status antigravity-cli linux antigravity; echo $?)"
+assert "Antigravity CLI Windows check names only the agy executable" jq -e \
+  '.process_check.commands.win32 | contains("-eq \"agy\"") and (contains("antigravity") | not)' \
+  "$VENDORS_DIR/antigravity-cli.json"
+for platform in darwin linux; do
+  assert_eq "Antigravity CLI official binary name recognized on $platform" 0 \
+    "$(process_status antigravity-cli "$platform" agy; echo $?)"
+  assert_eq "Antigravity CLI stopped recognized on $platform" 1 \
+    "$(process_status antigravity-cli "$platform" unrelated; echo $?)"
+  assert_eq "Antigravity CLI process error propagated on $platform" 2 \
+    "$(process_status antigravity-cli "$platform" unrelated 2; echo $?)"
+  assert_eq "Antigravity CLI ignores a name that only contains agy on $platform" 1 \
+    "$(process_status antigravity-cli "$platform" agy-helper; echo $?)"
+done
+assert_eq "Antigravity CLI ignores the macOS IDE's capitalized process name" 1 \
+  "$(process_status antigravity-cli darwin Antigravity; echo $?)"
+assert "Gemini CLI opts out of usage statistics as well as telemetry" jq -e \
+  'any(.settings_files[].edits[]; .key == "privacy.usageStatisticsEnabled" and .value == false)' \
+  "$VENDORS_DIR/gemini.json"
 
 if [ "$TESTS_FAILED" -eq 0 ]; then
   echo "vendor-schema: $TESTS_RUN ok"
