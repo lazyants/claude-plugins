@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Report every usage-limit pool this machine draws on: Claude Code profiles and Codex homes.
+"""Report every usage-limit pool this machine draws on: Claude Code profiles, Codex homes, agy.
 
 Two sources that differ in kind, and every row says which one it came from.
 
@@ -18,6 +18,10 @@ Codex answers live: `codex app-server` exposes the read-only JSON-RPC method
 Codex TUI offers -- and is the only source enumerating the per-model pools. Claude Code's own
 reset vouchers (the ones `/limit-reset` offers) arrive in the `cedar_ember` block of the same
 usage reply the live read already fetches, so both sources can fill the RESET VOUCHERS band.
+
+The Antigravity CLI answers too: `agy -p /usage --output-format json` is print mode's own answer,
+with no agent turn, from agy 1.1.11 on. The version is read first, and a reply that took a turn
+is refused, so the report never spends quota there either.
 
 This script writes nothing itself. Spawning the vendor's app-server does make it open and migrate
 its own state databases under the selected CODEX_HOME, exactly as any `codex` invocation does;
@@ -75,6 +79,10 @@ DIAGNOSTICS = (
     "candidate-unreadable",
     "no-usage-cache",
     "stale-after-reset",
+    "agy-failed",
+    "agy-signed-out",
+    "agy-outdated",
+    "agy-protocol-error",
     "internal-error",
 )
 DIAGNOSTIC_SET = frozenset(DIAGNOSTICS)
@@ -87,6 +95,9 @@ HINTS = {
                       " its login",
     "rate-limited": "try again in a few minutes -- quota statistics are unavailable;"
                      " this does not establish that the subscription allowance is exhausted",
+    "agy-signed-out": "run agy once and sign in",
+    "agy-outdated": "update agy -- before 1.1.11 its print mode answers /usage by asking the"
+                    " model",
 }
 # A key outside the closed vocabulary would look wired up and never fire -- DIAGNOSTIC_SET is
 # the only thing `_with_hint` ever looks a code up against.
@@ -151,7 +162,7 @@ MAX_LINE_BYTES = 4 * 1024 * 1024
 
 
 def _appserver_timeout() -> float:
-    """Seconds to wait on one app-server. Overridable because a slow machine may need longer.
+    """Seconds to wait on one app-server or agy run. Overridable: a slow machine may need longer.
 
     Deliberately the only environment knob in this module that can change what is READ or where a
     request goes -- `NO_COLOR` is read too, but it can only restyle what has already been decided.
@@ -248,11 +259,12 @@ def _finish_process(child) -> None:
             cancellation.unregister(child)
 
 
-def _capture_process(args, *, timeout):
+def _capture_process(args, *, timeout, env=None):
     cancellation = getattr(_reader_context, "cancellation", None)
     if cancellation is None:
-        return subprocess.run(args, capture_output=True, text=True, timeout=timeout)
-    child = _start_process(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        return subprocess.run(args, capture_output=True, text=True, timeout=timeout, env=env)
+    child = _start_process(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                           env=env)
     try:
         stdout, stderr = child.communicate(timeout=timeout)
         cancellation.check()
@@ -1580,6 +1592,179 @@ def _codex_records(home: Path) -> list[Record]:
     return records
 
 
+# --- Antigravity CLI (agy) ----------------------------------------------------------------------
+
+AGY_GROUP = "Antigravity"
+# The first release whose print mode answers `/usage` itself, with no agent turn (agy's own
+# changelog, 1.1.11). Below it the same argv hands the text "/usage" to the model as a prompt,
+# which spends quota -- the one thing this report may never do unasked.
+AGY_MIN_VERSION = (1, 1, 11)
+# One frozen argv, like the three RPC frames: nothing is interpolated into it. `--settings` is a
+# per-run override the CLI never saves. Without it a saved `disableSlashCommands: true` would send
+# "/usage" to the model as text on a version above the floor.
+_AGY_USAGE = ("agy", "--settings", '{"disableSlashCommands":false}', "-p", "/usage",
+              "--output-format", "json")
+_AGY_VERSION = ("agy", "--version")
+# What a signed-out agy prints on stderr before it waits a minute for a browser sign-in. Matched
+# so the report can stop at once instead of sitting out that minute. The rest of stderr is read
+# for this marker only and is never printed.
+_AGY_SIGN_IN = b"Authentication required"
+_AGY_VERSION_RE = re.compile(r"(\d+)\.(\d+)\.(\d+)")
+# The JSON observation's `vendor` value per group. A lookup, not an if/else: with three vendors a
+# two-way conditional names every non-Claude row `codex`.
+VENDOR_KEYS = {CLAUDE_GROUP: "claude", CODEX_GROUP: "codex", AGY_GROUP: "agy"}
+
+
+def _agy_env() -> dict:
+    # The Homebrew wrapper sets this too. A usage read must not be what starts a self-update.
+    return dict(os.environ, AGY_CLI_DISABLE_AUTO_UPDATE="true")
+
+
+def _agy_version() -> tuple[int, int, int]:
+    try:
+        done = _capture_process(list(_AGY_VERSION), timeout=_appserver_timeout(),
+                                env=_agy_env())
+    except (OSError, ValueError, subprocess.SubprocessError):
+        raise Malformed("agy-failed") from None
+    found = _AGY_VERSION_RE.search(done.stdout or "") if done.returncode == 0 else None
+    if found is None:
+        raise Malformed("agy-failed")
+    return tuple(int(part) for part in found.groups())
+
+
+def _agy_reply() -> dict:
+    """Run the frozen `/usage` argv and return its parsed JSON reply.
+
+    Both pipes are drained under one deadline: stdout carries the reply, and stderr is watched
+    only for the sign-in marker. A signed-out CLI otherwise blocks for 60 s and then prints an
+    ERROR reply, so without the marker every report on such a machine would wait that long.
+    """
+    try:
+        child = _start_process(list(_AGY_USAGE), stdin=subprocess.DEVNULL,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=_agy_env())
+    except (OSError, ValueError):
+        raise Malformed("agy-failed") from None
+    deadline = time.monotonic() + _appserver_timeout()
+    try:
+        if child.stdout is None or child.stderr is None:  # unreachable with PIPE
+            raise Malformed("agy-failed")
+        out_fd, err_fd = child.stdout.fileno(), child.stderr.fileno()
+        buffers = {out_fd: bytearray(), err_fd: bytearray()}
+        open_fds = {out_fd, err_fd}
+        while open_fds:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise Malformed("agy-failed")
+            ready, _, _ = select.select(sorted(open_fds), [], [], min(remaining, 1.0))
+            for fd in ready:
+                chunk = os.read(fd, 65536)
+                if not chunk:
+                    open_fds.discard(fd)
+                    continue
+                buffers[fd] += chunk
+                if len(buffers[fd]) > MAX_LINE_BYTES:
+                    raise Malformed("agy-protocol-error")
+            if _AGY_SIGN_IN in buffers[err_fd]:
+                raise Malformed("agy-signed-out")
+        cancellation = getattr(_reader_context, "cancellation", None)
+        if cancellation is not None:
+            cancellation.check()
+        try:
+            reply = json.loads(bytes(buffers[out_fd]).decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            raise Malformed("agy-protocol-error") from None
+    finally:
+        _finish_process(child)
+    if not isinstance(reply, dict):
+        raise Malformed("agy-protocol-error")
+    return reply
+
+
+def _agy_bucket_row(name: str, bucket, *, family: str, window: str, freshness: str,
+                    now: datetime.datetime) -> Record:
+    bucket = _obj(bucket)
+    # agy reports what is LEFT; every other row on the page reports what is USED.
+    percent = (1.0 - _num(bucket.get("remaining_fraction"), 0.0, 1.0)) * 100.0
+    resets = _from_iso(bucket.get("reset_time"))
+    if resets.timestamp() <= 0:
+        # The epoch is agy's "no window open" -- measured on an allowance nothing had drawn on
+        # yet, beside a fraction of exactly 1. Passed to _window_row it would render as a window
+        # that reset in 1970. A drawn-on window with no reset time is not that shape.
+        if percent > 0:
+            raise Malformed("field-malformed")
+        return Record(name, NO_CURRENT, percent=percent, freshness=freshness,
+                      note="no window opened yet", family=family, window=window)
+    return _window_row(name=name, percent=percent, resets=resets, freshness=freshness, now=now,
+                       family=family, window=window)
+
+
+def _agy_records(_home: Path) -> list[Record]:
+    """One read of the signed-in agy account's `/usage` answer.
+
+    The reply is accepted only as the CLI's local answer: `num_turns` exactly 0 and the command
+    named `usage`. A reply that took an agent turn has already spent quota, so it is reported as
+    a protocol error rather than parsed -- its text is the model's, not the quota.
+    """
+    if _agy_version() < AGY_MIN_VERSION:
+        raise Malformed("agy-outdated")
+    reply = _agy_reply()
+    now = datetime.datetime.now(datetime.timezone.utc)  # observation time, not run-start time
+    freshness = f"live {_local(now)}"
+
+    status = reply.get("status")
+    if status == "ERROR":
+        raise Malformed("agy-failed")
+    turns = reply.get("num_turns")
+    if (status != "SUCCESS" or isinstance(turns, bool) or turns != 0
+            or not isinstance(reply.get("command"), dict)
+            or reply["command"].get("name") != "usage"):
+        raise Malformed("agy-protocol-error")
+    groups = _obj(reply["command"].get("data")).get("groups")
+    if not isinstance(groups, list):
+        raise Malformed("payload-malformed")
+
+    records: list[Record] = []
+    for index, group in enumerate(groups):
+        try:
+            family = _text(_obj(group).get("name"), 64)
+            buckets = group.get("buckets")
+            if not isinstance(buckets, list):
+                raise Malformed("payload-malformed")
+        except Malformed as exc:
+            # Named for its position in the PAYLOAD, as Codex's unreadable limit ids are.
+            records.append(Record(f"groups[{index}]", GAP, diagnostic=exc.code))
+            continue
+        for slot, bucket in enumerate(buckets):
+            raw = bucket.get("window") if isinstance(bucket, dict) else None
+            try:
+                window = _text(raw, 16)
+            except Malformed:
+                window = f"buckets[{slot}]"
+            name = f"{family}/{window}"
+            records.append(_row_or_gap(name, lambda: _agy_bucket_row(
+                name, bucket, family=family, window=window, freshness=freshness, now=now),
+                family=family, window=window))
+    if not records:
+        raise Malformed("payload-malformed")
+    return records
+
+
+def _agy_candidates(home: Path) -> list[Candidate]:
+    """The one agy account a user has: agy keeps it under `~/.gemini/antigravity-cli`.
+
+    There is no profile variable to discover across. `GEMINI_CLI_HOME` is Gemini CLI's and agy
+    ignores it, so this report reads exactly the account a plain `agy` uses. A directory that is
+    absent means agy has never run here, which is a fact rather than a discovery miss.
+    """
+    path = home / ".gemini" / "antigravity-cli"
+    kind = _stat_kind(path)
+    if kind == "dir":
+        return [Candidate(path)]
+    if kind == "unreadable":
+        return [Candidate(path, "candidate-unreadable")]
+    return []
+
+
 # --- candidates ---------------------------------------------------------------------------------
 
 
@@ -1997,7 +2182,8 @@ def _pool_table(pools: list[Pool], now: datetime.datetime, paint: Paint) -> None
 
 
 def _render(groups: list[tuple[str, str, str, list[Record]]], notes: list[str],
-            now: datetime.datetime, paint: Paint, *, codex_examined: bool) -> None:
+            now: datetime.datetime, paint: Paint, *, codex_examined: bool,
+            agy_examined: bool = False) -> None:
     """The whole report: a voucher band, then one table -- one line per allowance."""
     buckets: dict[str, list[Row]] = {"pool": [], "voucher": [], "info": []}
     for group, ident, where, records in groups:
@@ -2025,10 +2211,16 @@ def _render(groups: list[tuple[str, str, str, list[Record]]], notes: list[str],
                     " state databases", DIM))
         print(paint("  exactly as any codex invocation does. Nothing here is ever redeemed.",
                     DIM))
+    if agy_examined:
+        print(paint("  reading Antigravity runs `agy -p /usage`, which writes its own session log"
+                    " under", DIM))
+        print(paint("  ~/.gemini/antigravity-cli; it answers locally and starts no agent turn.",
+                    DIM))
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Report Claude Code and Codex usage limits.")
+    parser = argparse.ArgumentParser(
+        description="Report Claude Code, Codex and Antigravity CLI usage limits.")
     parser.add_argument("--live", action="store_true",
                         help="read Claude usage live only; never fall back to the on-disk cache")
     parser.add_argument("--quota-probe", action="store_true",
@@ -2036,8 +2228,8 @@ def main(argv: list[str] | None = None) -> int:
                              " max_tokens=1 and read its quota headers (may consume usage)")
     parser.add_argument("--quota-model", default=QUOTA_MODEL, metavar="MODEL",
                         help="model for the optional quota check (default: %(default)s)")
-    parser.add_argument("--vendor", choices=("all", "claude", "codex"), default="all",
-                        help="read only this vendor (default: both)")
+    parser.add_argument("--vendor", choices=("all", "claude", "codex", "agy"), default="all",
+                        help="read only this vendor (default: all three)")
     parser.add_argument("--json", action="store_true", help="emit schema-versioned observations")
     parser.add_argument("--claude-profile", action="append", default=[], metavar="PATH",
                         help="examine this Claude profile (repeatable; replaces discovery)")
@@ -2060,11 +2252,14 @@ def main(argv: list[str] | None = None) -> int:
     home = Path(os.path.expanduser("~"))
     now = datetime.datetime.now(datetime.timezone.utc)
 
-    claude = ([] if args.vendor == "codex" else [_explicit(Path(p)) for p in args.claude_profile]
+    claude = ([] if args.vendor not in ("all", "claude")
+              else [_explicit(Path(p)) for p in args.claude_profile]
               or _discover(home, ".claude", (".claude.json", ".credentials.json"),
                            external=_claude_config))
-    codex = ([] if args.vendor == "claude" else [_explicit(Path(p)) for p in args.codex_home]
+    codex = ([] if args.vendor not in ("all", "codex")
+             else [_explicit(Path(p)) for p in args.codex_home]
              or _discover(home, ".codex", ("auth.json", "config.toml")))
+    agy = [] if args.vendor not in ("all", "agy") else _agy_candidates(home)
 
     warnings: list[str] = []
     notes: list[str] = []
@@ -2075,16 +2270,26 @@ def main(argv: list[str] | None = None) -> int:
                                   quota_model=args.quota_model, include_scoped=args.json)
                 if args.quota_probe or args.json else _claude_live)
     batches = []
-    if args.vendor != "codex":
+    if args.vendor in ("all", "claude"):
         batches.append((CLAUDE_GROUP, claude, producer, not args.live))
-    if args.vendor != "claude":
+    if args.vendor in ("all", "codex"):
         batches.append((CODEX_GROUP, codex, _codex_records, False))
+    if args.vendor in ("all", "agy"):
+        batches.append((AGY_GROUP, agy, _agy_records, False))
     outcomes = iter(_parallel_examine([
         (candidate, producer)
         for _group, candidates, producer, _fallback in batches
         for candidate in candidates
     ]))
     for group, candidates, producer, cache_fallback in batches:
+        if not candidates and group == AGY_GROUP and args.vendor == "all":
+            # agy keeps its one account at one fixed path, so finding nothing there means agy
+            # has never run on this machine -- a fact, not a discovery miss. A Claude/Codex
+            # machine without agy must still exit 0 in the default mode, as it did before agy
+            # was read at all. Asked for by name (`--vendor agy`), absence fails like the others.
+            notes.append(f"{group}: agy has never run here (no ~/.gemini/antigravity-cli)"
+                         " -- not checked")
+            continue
         if not candidates:
             # The same sentence in both places on purpose: the report body says what was not
             # looked at, and the warning block is what sets the exit status on it.
@@ -2153,7 +2358,7 @@ def main(argv: list[str] | None = None) -> int:
                              f" a max_tokens=1 check using {_safe_name(args.quota_model)}")
             groups.append((group, str(candidate.path), where, records))
             observations.append({
-                "vendor": "claude" if group == CLAUDE_GROUP else "codex",
+                "vendor": VENDOR_KEYS[group],
                 "path": str(candidate.path), "state": state, "diagnostic": code,
                 "records": [{"name": r.name, "state": r.state, "kind": r.kind(),
                              "family": r.family, "window": r.window, "percent": r.percent,
@@ -2175,7 +2380,8 @@ def main(argv: list[str] | None = None) -> int:
         return 1 if warnings else 0
 
     codex_examined = any(candidate.gap == "" for candidate in codex)
-    _render(groups, notes, now, paint, codex_examined=codex_examined)
+    agy_examined = any(candidate.gap == "" for candidate in agy)
+    _render(groups, notes, now, paint, codex_examined=codex_examined, agy_examined=agy_examined)
 
     if warnings:
         print(paint("\nwarnings", RED))

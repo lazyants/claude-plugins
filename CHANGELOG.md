@@ -2,6 +2,26 @@
 
 All notable changes to `lazyants/claude-plugins` are documented here, with one exception: **`literary-translator` keeps its own changelog at [`plugins/literary-translator/CHANGELOG.md`](plugins/literary-translator/CHANGELOG.md)** — its releases after 1.1.0, and its Known limitations, live there, and the `[literary-translator 1.1.0]` entry below is frozen rather than continued. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning is per-plugin, not repo-wide.
 
+## [multi-profile-plugins 1.7.0] — 2026-11-29
+
+### Added
+
+- `code-limit` reads the Antigravity CLI (`agy`) account too: one row per model group (such as
+  `Gemini Models` and `Claude and GPT models`) with its 5-hour and weekly windows, as used
+  percentages and reset times. It runs agy's own print-mode answer,
+  `agy --settings '{"disableSlashCommands":false}' -p /usage --output-format json`, which starts
+  no model turn. `--vendor agy` reads only agy.
+- The report never spends agy quota. It refuses agy before 1.1.11 (`agy-outdated`), where print
+  mode sent "/usage" to the model as a prompt, and it rejects any reply that took an agent turn
+  (`agy-protocol-error`). The settings override is per run and keeps a saved
+  `disableSlashCommands: true` from doing the same.
+- A signed-out agy prints a sign-in prompt and then waits a minute. The report stops it at the
+  prompt and reports `agy-signed-out -- run agy once and sign in`. A CLI that cannot start,
+  times out or answers `ERROR` is `agy-failed`.
+- A machine where agy has never run (no `~/.gemini/antigravity-cli`) gets a note in default mode
+  and keeps its exit status, so a Claude Code and Codex report stays clean. agy has no profile
+  variable, so the report reads the one account a plain `agy` uses.
+
 ## [software-localizer 0.10.0] — 2026-11-28
 
 ### Added

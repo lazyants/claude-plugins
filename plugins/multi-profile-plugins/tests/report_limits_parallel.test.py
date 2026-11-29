@@ -71,6 +71,8 @@ class Connection:
 
 R._claude_user_agent = lambda: ""
 R.HTTPSConnection = Connection
+# This harness runs under the real HOME; the operator's own agy account is not a fixture.
+R._agy_candidates = lambda _home: []
 if kind in ("codex", "keychain"):
     producer = R._codex_records if kind == "codex" else R._claude_live
 else:
@@ -108,6 +110,9 @@ class ParallelReportTests(unittest.TestCase):
         self.agent = self.enterContext(patch.object(R, "_claude_user_agent", return_value="test"))
         self.enterContext(patch.object(R, "HTTPSConnection", side_effect=AssertionError("live HTTP")))
         self.enterContext(patch.object(R.subprocess, "Popen", side_effect=AssertionError("live CLI")))
+        # main() runs in-process under the real HOME, so a machine with agy installed would hand
+        # its real ~/.gemini/antigravity-cli to the reader. Absent here, exactly as on CI.
+        self.enterContext(patch.object(R, "_agy_candidates", return_value=[]))
 
     def report(self, claude, codex, producer, *, live=False):
         def discover(_root, prefix, *_args, **_kwargs):
@@ -146,7 +151,10 @@ class ParallelReportTests(unittest.TestCase):
         self.assertEqual(status, 0, output)
         self.assertEqual(completed, list(reversed(range(7))))
         self.assertEqual([group[1] for group in groups], [str(path) for path in paths])
-        self.assertEqual(notes, [])
+        # The only note is the one an agy-less machine always gets, and it is a note, not a
+        # warning: the status above is still 0.
+        self.assertEqual(notes, [f"{R.AGY_GROUP}: agy has never run here"
+                                 " (no ~/.gemini/antigravity-cli) -- not checked"])
         self.agent.assert_called_once_with()
 
     def test_worker_count_is_bounded_at_eight(self):
