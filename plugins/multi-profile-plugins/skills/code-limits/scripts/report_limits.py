@@ -83,6 +83,7 @@ DIAGNOSTICS = (
     "agy-signed-out",
     "agy-outdated",
     "agy-protocol-error",
+    "agy-api-key",
     "internal-error",
 )
 DIAGNOSTIC_SET = frozenset(DIAGNOSTICS)
@@ -123,7 +124,7 @@ TERMINAL_STATES = frozenset({REPORTED, NO_CURRENT, GAP})
 PERCENT_MAX = float("inf")
 
 # Diagnostics that mean "there is no current value here", as opposed to "this was not examined".
-KNOWN_ABSENT = frozenset({"no-usage-cache"})
+KNOWN_ABSENT = frozenset({"no-usage-cache", "agy-api-key"})
 
 # --- the three JSON-RPC messages, frozen whole ------------------------------------------------
 # Serialized at import and never rebuilt. The dict literals below are never bound to a name, so
@@ -1605,6 +1606,9 @@ AGY_MIN_VERSION = (1, 1, 11)
 _AGY_USAGE = ("agy", "--settings", '{"disableSlashCommands":false}', "-p", "/usage",
               "--output-format", "json")
 _AGY_VERSION = ("agy", "--version")
+# How agy's `/usage` refuses when it runs on a Gemini API key, which has no account quota (agy
+# 1.5.x; the CLI exits 2). Matched as a prefix of the reply's own `error` field, never printed.
+_AGY_API_KEY_REFUSAL = "/usage failed: not available with a Gemini API key"
 # What a signed-out agy prints on stderr before it waits a minute for a browser sign-in. Matched
 # so the report can stop at once instead of sitting out that minute. The rest of stderr is read
 # for this marker only and is never printed.
@@ -1683,6 +1687,9 @@ def _agy_reply() -> dict:
 def _agy_bucket_row(name: str, bucket, *, family: str, window: str, freshness: str,
                     now: datetime.datetime) -> Record:
     bucket = _obj(bucket)
+    # Validated HERE, inside the per-record boundary. The caller's `buckets[n]` placeholder only
+    # names the column a gap sits in; a bucket whose window cannot be read is not a reading.
+    _text(bucket.get("window"), 16)
     # agy reports what is LEFT; every other row on the page reports what is USED.
     percent = (1.0 - _num(bucket.get("remaining_fraction"), 0.0, 1.0)) * 100.0
     resets = _from_iso(bucket.get("reset_time"))
@@ -1713,6 +1720,11 @@ def _agy_records(_home: Path) -> list[Record]:
 
     status = reply.get("status")
     if status == "ERROR":
+        error = reply.get("error")
+        if isinstance(error, str) and error.startswith(_AGY_API_KEY_REFUSAL):
+            # An account with no quota to read is a known absence, not a failed check: a user
+            # on a Gemini API key would otherwise get exit 1 on every default run.
+            raise Malformed("agy-api-key")
         raise Malformed("agy-failed")
     turns = reply.get("num_turns")
     if (status != "SUCCESS" or isinstance(turns, bool) or turns != 0

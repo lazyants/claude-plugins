@@ -16,8 +16,9 @@ All notable changes to `lazyants/claude-plugins` are documented here, with one e
   (`agy-protocol-error`). The settings override is per run and keeps a saved
   `disableSlashCommands: true` from doing the same.
 - A signed-out agy prints a sign-in prompt and then waits a minute. The report stops it at the
-  prompt and reports `agy-signed-out -- run agy once and sign in`. A CLI that cannot start,
-  times out or answers `ERROR` is `agy-failed`.
+  prompt and reports `agy-signed-out -- run agy once and sign in`. On a Gemini API key, which
+  has no account quota, the report notes `agy-api-key` and keeps the exit status. A CLI that
+  cannot start, times out or answers any other `ERROR` is `agy-failed`.
 - A machine where agy has never run (no `~/.gemini/antigravity-cli`) gets a note in default mode
   and keeps its exit status, so a Claude Code and Codex report stays clean. agy has no profile
   variable, so the report reads the one account a plain `agy` uses.

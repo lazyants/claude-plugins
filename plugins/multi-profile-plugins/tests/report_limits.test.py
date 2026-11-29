@@ -3740,6 +3740,13 @@ d87 = agy_run("87", reply=agy_reply(groups=[{"name": "Gemini Models", "buckets":
 line87 = agy_line(d87.stdout, "Gemini Models")
 check("87 agy: an out-of-range fraction gaps its own cell only",
       "[field-malformed]" in line87 and " 50%" in line87 and d87.returncode == 1, d87.stdout)
+for label, raw in (("null", None), ("empty", ""), ("a forbidden character", "5h" + LINE_SEPARATOR)):
+    d87b = agy_run("87b", reply=agy_reply(groups=[{"name": "Gemini Models", "buckets": [
+        dict(agy_bucket("5h", 0.5, iso(2)), window=raw), agy_bucket("weekly", 0.75, iso(9))]}]))
+    line87b = agy_line(d87b.stdout, "Gemini Models")
+    check(f"87 agy: a bucket whose window is {label} gaps instead of reporting",
+          "[field-malformed]" in line87b and " 25%" in line87b and d87b.returncode == 1
+          and LINE_SEPARATOR not in d87b.stdout, d87b.stdout)
 d88 = agy_run("88", reply=agy_reply(groups=[{"name": "Gemini Models", "buckets": [
     agy_bucket("5h", 0.5, AGY_EPOCH)]}]))
 check("88 agy: a drawn-on window with the no-window reset time is malformed",
@@ -3755,6 +3762,16 @@ d90 = agy_run("90", reply=agy_reply(groups=[{"name": "Gem" + LINE_SEPARATOR + "i
 check("90 agy: a group name that could forge a line gaps that group, not its siblings",
       "[field-malformed]" in d90.stdout and LINE_SEPARATOR not in d90.stdout
       and " 75%" in agy_line(d90.stdout, "Gemini Models"), d90.stdout)
+
+d95 = agy_run("95", reply=dict(agy_reply(), status="ERROR", error=(
+    "/usage failed: not available with a Gemini API key; see https://aistudio.google.com/usage")))
+check("95 agy on a Gemini API key: a known absence, so the run stays clean",
+      d95.returncode == 0 and "antigravity-cli [agy-api-key]" in d95.stdout
+      and "aistudio" not in d95.stdout and agy_warnings(d95.stdout) == "", d95.stdout)
+d95b = agy_run("95b", reply=dict(agy_reply(), status="ERROR", error="/usage failed: backend down"))
+check("95 agy with any other ERROR is still a failed check",
+      "NOT checked -- agy-failed" in agy_warnings(d95b.stdout) and d95b.returncode == 1,
+      d95b.stdout)
 
 d91 = agy_run("91", installed=False, args=[])
 check("91 default mode, no agy: a note, never a warning",
@@ -3790,7 +3807,7 @@ if failures:
 # The count this revision actually runs, not a floor left behind by an older one. A stale floor
 # lets every check a revision ADDED disappear while the suite still prints PASS -- 53 of them, at
 # the point this was noticed. Raise it with the suite.
-MIN_CHECKS = 972
+MIN_CHECKS = 1017
 if checks < MIN_CHECKS:
     print(f"FAIL: only {checks} checks ran, expected at least {MIN_CHECKS}")
     sys.exit(1)

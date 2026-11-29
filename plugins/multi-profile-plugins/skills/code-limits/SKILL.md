@@ -207,8 +207,11 @@ used) reads `unopened`.
   ignores it. The report reads the account a plain `agy` uses. When `~/.gemini/antigravity-cli` is
   absent, agy has never run on the machine, so default mode prints a note and keeps the exit
   status; `--vendor agy` treats the same absence as `NOT checked` and exits 1.
+- **Gemini API key.** agy on a `GEMINI_API_KEY` has no account quota, and its `/usage` answers
+  with an error. The report notes it as `agy-api-key`, a known absence, and keeps the exit status.
 - **Other failures.** A CLI that cannot start, does not answer within
-  `CODE_LIMITS_APPSERVER_TIMEOUT` seconds (default 45), or replies `ERROR` is `agy-failed`.
+  `CODE_LIMITS_APPSERVER_TIMEOUT` seconds (default 45), or replies `ERROR` for any other reason
+  is `agy-failed`.
 
 ## stale-after-reset
 
@@ -270,10 +273,10 @@ does. Measured around a single `account/rateLimits/read` call against one home: 
 before, 5 521 after -- new `-wal`/`-shm` companions and migrated sqlite state. Contention with a
 Codex client running concurrently against the same home is an accepted, unmeasured risk.
 
-Reading agy runs the CLI twice (`--version`, then `/usage`). Each run writes agy's own session log
-under `~/.gemini/antigravity-cli/log`, as any `agy` invocation does. Both runs set
-`AGY_CLI_DISABLE_AUTO_UPDATE=true`, as the Homebrew wrapper does, so a usage read never starts a
-self-update.
+Reading agy runs the CLI twice (`--version`, then `/usage`). Measured on agy 1.5.17, the `/usage`
+run writes one session log under `~/.gemini/antigravity-cli/log`, as any `agy` session does, and
+`--version` writes none. Both runs set `AGY_CLI_DISABLE_AUTO_UPDATE=true`, the variable the
+Homebrew wrapper sets to keep agy from updating itself.
 
 A run that reaches the live read for at least one Claude Code profile spawns `claude --version`
 once, to learn which version to put in the User-Agent (about 10 ms; it writes nothing). If that
