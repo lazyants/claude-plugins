@@ -1,6 +1,6 @@
 ---
 name: ai-cli-optout
-description: Opt out of telemetry, tracking, error reporting, analytics and feedback uploads for installed AI CLIs and IDEs — Anthropic Claude Code, OpenAI Codex CLI, Google Gemini CLI, GitHub gh and Copilot CLI, Cursor and cursor-agent, Google Antigravity, VS Code (vscode), JetBrains PhpStorm, Windsurf/Codeium, Zed and Ollama — plus Vercel CLI, the Vercel Claude Code plugin, and macOS, Windows and Linux privacy controls (Apple Intelligence, Mac Analytics, Advertising ID, Recall, diagnostic data, Flatpak, GNOME and KDE). Applies documented opt-outs, checks vendor docs for new flags, and reports persistent local state without deleting it. Use for "opt out", "disable telemetry", "disable tracking", "privacy mode", "kill switch", "disable analytics", "stop sending data", "ai cli opt out" or "disable apple intelligence".
+description: Opt out of telemetry, tracking, error reporting, analytics and feedback uploads for installed AI CLIs and IDEs — Anthropic Claude Code, OpenAI Codex CLI, Google Gemini CLI, GitHub gh and Copilot CLI, Cursor and cursor-agent, Google Antigravity IDE and Antigravity CLI (agy), VS Code (vscode), JetBrains PhpStorm, Windsurf/Codeium, Zed and Ollama — plus Vercel CLI, the Vercel Claude Code plugin, and macOS, Windows and Linux privacy controls (Apple Intelligence, Mac Analytics, Advertising ID, Recall, diagnostic data, Flatpak, GNOME and KDE). Applies documented opt-outs, checks vendor docs for new flags, and reports persistent local state without deleting it. Use for "opt out", "disable telemetry", "disable tracking", "privacy mode", "kill switch", "disable analytics", "stop sending data", "ai cli opt out" or "disable apple intelligence".
 ---
 
 # AI CLI Optout
@@ -20,6 +20,7 @@ Covered vendors (see each vendor's sources and limitations):
 | Cursor | any | manual_only — Cursor Settings → Privacy Mode | Account privacy control; see vendor instructions |
 | Cursor CLI (cursor-agent) | any | manual_only — account-level Privacy Mode covers it | Distinct binary from editor; bundled native modules unsigned (Gatekeeper friction on Mac) |
 | Google Antigravity | darwin, linux, win32 | Platform-specific `settings.json` (`telemetry.telemetryLevel`) | See vendor instructions for the separate AI-training control |
+| Google Antigravity CLI (agy) | darwin, linux, win32 | `~/.gemini/antigravity-cli/settings.json` (`showFeedbackSurvey`) | Enable Telemetry is saved with the Google account — manual `/config` step |
 | VS Code | darwin, linux, win32 | Platform-specific `settings.json` (`telemetry.telemetryLevel`) | Copilot extension does NOT inherit — manual per-extension |
 | PhpStorm | darwin | manual_only — Settings → Tools → Usage Statistics | AI Assistant is non-bundled; only surface if plugin exists |
 | Vercel CLI | any | `vercel telemetry disable` (persistent) + `VERCEL_TELEMETRY_DISABLED=1` (per-run override) | Sibling tools (Next.js, Turborepo) have separate streams and are not covered. |
@@ -49,7 +50,8 @@ coverage:
 "disable gemini analytics", "disable copilot telemetry", "disable gh telemetry",
 "cursor privacy mode", "disable cursor telemetry", "disable cursor cli telemetry",
 "cursor-agent privacy", "opt out of cursor cli", "ai cli privacy", "ai cli opt out",
-"opt out of antigravity", "disable google antigravity telemetry", "vscode telemetry off",
+"opt out of antigravity", "disable google antigravity telemetry", "disable agy telemetry",
+"opt out of antigravity cli", "vscode telemetry off",
 "disable vscode telemetry", "phpstorm privacy", "disable jetbrains telemetry",
 "disable apple intelligence", "macos privacy optout", "disable mac analytics",
 "disable advertising id", "windows privacy optout", "disable windows telemetry",
