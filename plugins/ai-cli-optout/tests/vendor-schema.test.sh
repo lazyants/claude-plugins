@@ -360,11 +360,18 @@ assert "Antigravity CLI never writes the account-side telemetry key" jq -e \
 assert "Antigravity CLI detection never uses the shared ~/.gemini tree" jq -e \
   '.detect_cmd == "agy" and all(.detect_paths[]; startswith("~/.gemini") | not)' \
   "$VENDORS_DIR/antigravity-cli.json"
+assert_eq "Antigravity CLI Homebrew binary name recognized on macOS" 0 \
+  "$(process_status antigravity-cli darwin antigravity; echo $?)"
+# On Linux `antigravity` is the legacy IDE's process (the antigravity vendor matches it), and the
+# CLI installs only as `agy` there: a running IDE must not block the CLI's settings edit.
+assert_eq "Antigravity CLI ignores the legacy Linux IDE process" 1 \
+  "$(process_status antigravity-cli linux antigravity; echo $?)"
+assert "Antigravity CLI Windows check names only the agy executable" jq -e \
+  '.process_check.commands.win32 | contains("-eq \"agy\"") and (contains("antigravity") | not)' \
+  "$VENDORS_DIR/antigravity-cli.json"
 for platform in darwin linux; do
   assert_eq "Antigravity CLI official binary name recognized on $platform" 0 \
     "$(process_status antigravity-cli "$platform" agy; echo $?)"
-  assert_eq "Antigravity CLI Homebrew binary name recognized on $platform" 0 \
-    "$(process_status antigravity-cli "$platform" antigravity; echo $?)"
   assert_eq "Antigravity CLI stopped recognized on $platform" 1 \
     "$(process_status antigravity-cli "$platform" unrelated; echo $?)"
   assert_eq "Antigravity CLI process error propagated on $platform" 2 \

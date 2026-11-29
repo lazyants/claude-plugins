@@ -65,11 +65,11 @@
     "settings_regex": "^(show[A-Za-z]*Survey|[A-Za-z]*([Tt]elemetry|[Ff]eedback|[Cc]rash|[Aa]nalytics|[Ss]tatistics)[A-Za-z]*)$"
   },
   "process_check": {
-    "if_running": "Quit interactive agy sessions, and stop a remote-control daemon with `agy remote-control stop`, before editing settings.json. The CLI writes its in-memory settings back whenever a setting changes, which can drop an edit made while it runs.",
+    "if_running": "Quit interactive agy sessions (the Homebrew install on macOS runs as 'antigravity'), and stop a remote-control daemon with `agy remote-control stop`, before editing settings.json. The CLI writes its in-memory settings back whenever a setting changes, which can drop an edit made while it runs.",
     "commands": {
       "darwin": "pgrep -x 'agy|antigravity'",
-      "linux": "pgrep -x 'agy|antigravity'",
-      "win32": "powershell.exe -NoProfile -Command 'try { if (Get-Process -ErrorAction Stop | Where-Object { $_.ProcessName -match \"^(agy|antigravity)$\" }) { exit 0 }; exit 1 } catch { [Console]::Error.WriteLine($_); exit 2 }'"
+      "linux": "pgrep -x agy",
+      "win32": "powershell.exe -NoProfile -Command 'try { if (Get-Process -ErrorAction Stop | Where-Object { $_.ProcessName -eq \"agy\" }) { exit 0 }; exit 1 } catch { [Console]::Error.WriteLine($_); exit 2 }'"
     }
   },
   "manual_only_items": [
