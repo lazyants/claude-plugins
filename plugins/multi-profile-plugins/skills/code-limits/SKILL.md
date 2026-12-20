@@ -193,8 +193,9 @@ cache to fall back to on the Codex side -- the number is current at the moment i
 `agy --settings '{"disableSlashCommands":false}' -p /usage --output-format json`, and parses the
 structured reply: one row per model group (for example `Gemini Models`, `Claude and GPT models`),
 with its `5h` and `weekly` windows. agy reports the fraction LEFT; the report prints what is USED,
-like every other row. A window agy has not opened yet (reset time at the Unix epoch, nothing
-used) reads `unopened`.
+like every other row. A window agy has not opened yet (nothing used, and no reset time or one at
+the Unix epoch) reads `unopened`. While the weekly limit is used up, agy switches the 5-hour one off,
+and it reads `inactive`.
 
 - **No model turn, ever.** Since agy 1.1.11, print mode answers `/usage` itself. The report reads
   `agy --version` first and refuses an older CLI (`agy-outdated`), because an older one would send

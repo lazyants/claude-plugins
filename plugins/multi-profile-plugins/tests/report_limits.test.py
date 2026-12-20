@@ -3686,6 +3686,14 @@ check("81 agy: neither call may start a self-update",
       [call["no_update"] for call in d81.agy_calls] == ["true", "true"], str(d81.agy_calls))
 check("81 agy: the report says what reading agy does", "agy -p /usage" in d81.stdout, d81.stdout)
 
+d81b = agy_run("81b", reply=agy_reply(groups=[{"name": "Claude and GPT models", "buckets": [
+    {"window": "weekly", "remaining_fraction": 1},
+    {"window": "5h", "remaining_fraction": 1},
+]}]))
+check("81 agy: fully unused windows with omitted resets are unopened",
+      d81b.returncode == 0 and agy_line(d81b.stdout, "Claude and GPT").count("unopened") == 2,
+      d81b.stdout)
+
 d82 = agy_run("82", args=["--vendor", "agy", "--json"])
 try:
     j82 = json.loads(d82.stdout)
@@ -3760,6 +3768,27 @@ d88 = agy_run("88", reply=agy_reply(groups=[{"name": "Gemini Models", "buckets":
     agy_bucket("5h", 0.5, AGY_EPOCH)]}]))
 check("88 agy: a drawn-on window with the no-window reset time is malformed",
       "[field-malformed]" in agy_line(d88.stdout, "Gemini Models"), d88.stdout)
+for label, bucket in (
+    ("reset omitted after use", {"window": "5h", "remaining_fraction": 0.5}),
+    ("null reset on an unused window", agy_bucket("5h", 1, None)),
+    ("invalid reset on an unused window", agy_bucket("5h", 1, "invalid")),
+    ("null reset on a switched-off window", dict(agy_bucket("5h", 0.5, None), disabled=True)),
+    ("invalid reset on a switched-off window",
+     dict(agy_bucket("5h", 0.5, "invalid"), disabled=True)),
+    ("a disabled mark that is not a boolean",
+     {"window": "5h", "remaining_fraction": 1, "disabled": "true"}),
+):
+    done = agy_run("88b", reply=agy_reply(groups=[{"name": "Gemini Models", "buckets": [bucket]}]))
+    check(f"88 agy: {label} stays malformed",
+          done.returncode == 1 and "[field-malformed]" in agy_line(done.stdout, "Gemini Models"),
+          done.stdout)
+d88c = agy_run("88c", reply=agy_reply(groups=[{"name": "Gemini Models", "buckets": [
+    agy_bucket("weekly", 0, iso(1)),
+    {"window": "5h", "remaining_fraction": 0.75, "disabled": True}]}]))
+line88c = agy_line(d88c.stdout, "Gemini Models")
+check("88 agy: a 5h window switched off by a used-up weekly limit reads inactive, not malformed",
+      " 25%  inactive" in line88c and " 100%" in line88c and "malformed" not in line88c
+      and d88c.returncode == 0 and agy_warnings(d88c.stdout) == "", d88c.stdout)
 d89 = agy_run("89", reply=agy_reply(groups=[{"name": "Gemini Models", "buckets": [
     agy_bucket("5h", 0.8, iso(-2))]}]))
 check("89 agy: a past reset reads as the PREVIOUS window, and stays a clean run",
@@ -3873,7 +3902,7 @@ if failures:
 # The count this revision actually runs, not a floor left behind by an older one. A stale floor
 # lets every check a revision ADDED disappear while the suite still prints PASS -- 53 of them, at
 # the point this was noticed. Raise it with the suite.
-MIN_CHECKS = 1066
+MIN_CHECKS = 1138
 if checks < MIN_CHECKS:
     print(f"FAIL: only {checks} checks ran, expected at least {MIN_CHECKS}")
     sys.exit(1)
