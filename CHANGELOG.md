@@ -2,6 +2,15 @@
 
 All notable changes to `lazyants/claude-plugins` are documented here, with one exception: **`literary-translator` keeps its own changelog at [`plugins/literary-translator/CHANGELOG.md`](plugins/literary-translator/CHANGELOG.md)** — its releases after 1.1.0, and its Known limitations, live there, and the `[literary-translator 1.1.0]` entry below is frozen rather than continued. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning is per-plugin, not repo-wide.
 
+## [multi-profile-plugins 1.9.2] — 2026-12-20
+
+### Fixed
+
+- `code-limit` reads every `agy` limit again with agy 1.6.1, which sends no reset time for some
+  limits. They showed `[field-malformed]`, and the account was listed as not checked.
+  - A limit you have not used yet reads `unopened`.
+  - While the weekly limit is used up, agy switches the 5-hour one off. It now reads `inactive`.
+
 ## [multi-profile-plugins 1.9.1] — 2026-12-20
 
 ### Fixed
