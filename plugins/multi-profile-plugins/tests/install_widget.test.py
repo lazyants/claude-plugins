@@ -1,0 +1,287 @@
+"""The widget's installer, with every macOS tool replaced by a recording stub.
+
+It runs on any system: what is measured is what lands in HOME, what the agent would execute, and
+the few names three languages have to agree on. The macOS job in CI compiles the real thing.
+"""
+import contextlib
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import plistlib
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+SCRIPTS = Path(__file__).resolve().parents[1] / "skills/code-limits/scripts"
+WIDGET = SCRIPTS.parent / "widget"
+spec = importlib.util.spec_from_file_location("install_widget", SCRIPTS / "install_widget.py")
+I = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = I
+spec.loader.exec_module(I)
+
+# Every stub appends its name and arguments to $STUB_LOG. `swiftc` leaves an executable where -o
+# points, `codesign` keeps a copy of the entitlements, and a file named fail-<tool> holds how many
+# calls of that tool are still to fail.
+STUB = r"""#!/bin/sh
+tool=$(basename "$0")
+echo "$tool $*" >> "$STUB_LOG/calls"
+left=$(cat "$STUB_LOG/fail-$tool" 2>/dev/null || echo 0)
+if [ "$left" -gt 0 ]; then
+  echo $((left - 1)) > "$STUB_LOG/fail-$tool"
+  [ "$tool" = pluginkit ] && exit 0
+  echo "$tool says no" >&2
+  exit 5
+fi
+previous=
+for argument in "$@"; do
+  case "$tool $previous" in
+    "swiftc -o") printf '#!/bin/sh
+echo "app $*" >> "%s/calls"
+' "$STUB_LOG" > "$argument"
+                 chmod +x "$argument" ;;
+    "codesign --entitlements") cp "$argument" "$STUB_LOG/entitlements" ;;
+  esac
+  previous=$argument
+done
+[ "$tool" = pluginkit ] && echo "     de.lazy-ants.code-limit.widget(1.0)"
+exit 0
+"""
+REPORT = """import json, sys
+print(json.dumps({"schema_version": 1, "observed_at": "2026-12-20T12:00:00+00:00",
+                  "warnings": sys.argv[1:], "notes": [], "profiles": []}))
+open(__file__ + ".args", "w").write("\\n".join(sys.argv[1:]))
+sys.exit(1)
+"""
+
+
+class InstallTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        # macOS reaches its temp dir through a symlink, and the working directory is reported resolved.
+        self.root = Path(directory.name).resolve()
+        self.home = self.root / "home"
+        self.home.mkdir()
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        for tool in ("swiftc", "codesign", "launchctl", "open", "pluginkit"):
+            (self.bin / tool).write_text(STUB)
+            (self.bin / tool).chmod(0o755)
+        (self.bin / "python3").write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+        (self.bin / "python3").chmod(0o755)
+        self.report = self.root / "report.py"
+        self.report.write_text(REPORT)
+        self.app = self.home / "Applications" / "Code Limit.app"
+        self.state = self.home / I.STATE
+        self.plist = self.home / "Library/LaunchAgents/de.lazy-ants.code-limit.refresh.plist"
+        for patcher in (
+                patch.dict(os.environ, {"HOME": str(self.home), "STUB_LOG": str(self.root),
+                                        "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}"}),
+                patch.object(I, "on_macos", lambda: True),
+                patch.object(I.time, "sleep", lambda seconds: None)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def run_installer(self, *argv):
+        """(exit status, stdout, stderr) of one run, with the fixture report unless told otherwise."""
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = I.main(["--report", str(self.report), *argv])
+        return code, out.getvalue(), err.getvalue()
+
+    def installed(self, *argv):
+        code, out, err = self.run_installer(*argv)
+        self.assertEqual((code, err), (0, ""))
+        return plistlib.loads(self.plist.read_bytes())
+
+    def calls(self, tool):
+        path = self.root / "calls"
+        lines = path.read_text().splitlines() if path.exists() else []
+        return [line for line in lines if line.split()[0] == tool]
+
+    def fail_next(self, tool, times):
+        (self.root / f"fail-{tool}").write_text(str(times))
+
+    def test_the_agent_runs_every_30_minutes_at_login_and_on_request(self):
+        agent = self.installed()
+        self.assertEqual((agent["StartInterval"], agent["RunAtLoad"]), (1800, True))
+        self.assertEqual(agent["WatchPaths"], [str(self.home / I.REQUEST)])
+        self.assertTrue((self.home / I.REQUEST).exists())
+        self.assertEqual(self.state.stat().st_mode & 0o777, 0o700)
+
+    def test_the_agents_own_command_works_from_the_root_directory(self):
+        agent = self.installed("--", "--exclude-profile", "/x y")
+        done = subprocess.run(agent["ProgramArguments"], cwd="/", capture_output=True, text=True,
+                              env={**agent["EnvironmentVariables"], "HOME": str(self.home)})
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        self.assertEqual(json.loads((self.state / "snapshot.json").read_text())["sections"], [])
+        self.assertEqual(Path(f"{self.report}.args").read_text().split("\n"),
+                         ["--json", "--exclude-profile", "/x y"])
+        self.assertEqual(self.calls("app"), ["app --reload"])
+
+    def test_a_relative_profile_is_pinned_to_where_it_was_typed(self):
+        (self.root / ".codex2").mkdir()
+        before = os.getcwd()
+        self.addCleanup(os.chdir, before)
+        os.chdir(self.root)
+        agent = self.installed("--", "--codex-home", ".codex2", "--vendor", "codex")
+        self.assertEqual(agent["ProgramArguments"][-4:],
+                         ["--codex-home", str(self.root / ".codex2"), "--vendor", "codex"])
+
+    def test_the_paid_quota_check_is_refused_in_every_spelling(self):
+        for option in ("--quota-probe", "--quota-p", "--quota-model=x"):
+            code, _, err = self.run_installer("--", option)
+            self.assertEqual(code, 1, option)
+            self.assertIn("paid quota check", err)
+        self.assertFalse(self.app.exists() or self.plist.exists())
+
+    def test_the_bundle_carries_the_button_description_and_the_sandbox(self):
+        self.installed()
+        widget = self.app / "Contents/PlugIns/CodeLimitWidget.appex/Contents"
+        self.assertEqual(
+            sorted(p.name for p in (widget / "Resources/Metadata.appintents").iterdir()),
+            ["extract.actionsdata", "version.json"])
+        version = json.loads(I.MANIFEST.read_text())["version"]
+        for plist, identifier in ((self.app / "Contents/Info.plist", I.APP_ID),
+                                  (widget / "Info.plist", I.WIDGET_ID)):
+            info = plistlib.loads(plist.read_bytes())
+            self.assertEqual((info["CFBundleIdentifier"], info["CFBundleVersion"]),
+                             (identifier, version))
+        allowed = plistlib.loads((self.root / "entitlements").read_bytes())
+        self.assertEqual(allowed, {
+            "com.apple.security.app-sandbox": True,
+            "com.apple.security.temporary-exception.files.home-relative-path.read-only":
+                ["/Library/Application Support/code-limit/"],
+            "com.apple.security.temporary-exception.files.home-relative-path.read-write":
+                ["/Library/Application Support/code-limit/refresh-request"]})
+
+    def test_a_second_install_replaces_the_first_and_leaves_no_scraps(self):
+        self.installed()
+        (self.app / "old").write_text("x")
+        self.installed()
+        self.assertFalse((self.app / "old").exists())
+        self.assertEqual([p.name for p in self.state.iterdir()], ["refresh-request"])
+        self.assertEqual([p.name for p in self.app.parent.iterdir()], ["Code Limit.app"])
+
+    def test_a_failed_build_changes_nothing(self):
+        self.installed()
+        (self.app / "old").write_text("x")
+        before, agent_calls = self.plist.read_bytes(), self.calls("launchctl")
+        self.fail_next("swiftc", 1)
+        code, _, err = self.run_installer()
+        self.assertEqual(code, 1)
+        self.assertIn("compile the widget: swiftc says no", err)
+        self.assertTrue((self.app / "old").exists())
+        self.assertEqual((self.plist.read_bytes(), self.calls("launchctl")), (before, agent_calls))
+
+    def test_a_failed_swap_puts_the_old_copy_back(self):
+        self.installed()
+        (self.app / "old").write_text("x")
+        rename = os.rename
+
+        def second_fails(source, target, calls=[]):
+            calls.append(source)
+            if len(calls) == 2:
+                raise OSError("disk says no")
+            rename(source, target)
+
+        with patch.object(I.os, "rename", second_fails):
+            code, _, err = self.run_installer()
+        self.assertEqual(code, 1)
+        self.assertIn("disk says no", err)
+        self.assertTrue((self.app / "old").exists())
+
+    def test_someone_elses_app_is_left_alone(self):
+        contents = self.app / "Contents"
+        contents.mkdir(parents=True)
+        for info in (plistlib.dumps({"CFBundleIdentifier": "com.example.other"}), b"not a plist"):
+            (contents / "Info.plist").write_bytes(info)
+            for argv in ((), ("--uninstall",)):
+                code, _, err = self.run_installer(*argv)
+                self.assertEqual(code, 1)
+                self.assertIn("is not this widget", err)
+                self.assertEqual((contents / "Info.plist").read_bytes(), info)
+
+    def test_a_link_at_the_apps_name_is_not_ours(self):
+        self.installed()
+        elsewhere = self.root / "elsewhere.app"
+        os.rename(self.app, elsewhere)
+        self.app.symlink_to(elsewhere)
+        self.assertEqual(self.run_installer("--uninstall")[0], 1)
+        self.assertTrue(elsewhere.exists())
+
+    def test_registration_is_checked_and_repeated(self):
+        self.fail_next("pluginkit", 2)
+        self.installed()
+        self.assertEqual(len(self.calls("open")), 3)
+
+    def test_a_widget_macos_never_lists_is_an_error(self):
+        self.fail_next("pluginkit", 99)
+        code, _, err = self.run_installer()
+        self.assertEqual(code, 1)
+        self.assertIn("did not list the widget", err)
+
+    def test_the_old_agent_is_unloaded_first_and_loading_is_retried(self):
+        self.fail_next("launchctl", 3)
+        self.installed()
+        verbs = [call.split()[1] for call in self.calls("launchctl")]
+        self.assertEqual(verbs, ["bootout", "bootstrap", "bootstrap", "bootstrap"])
+
+    def test_uninstall_removes_everything_it_installed(self):
+        self.installed()
+        self.assertEqual(self.run_installer("--uninstall")[0], 0)
+        self.assertEqual([p for p in (self.app, self.plist, self.state) if p.exists()], [])
+        self.assertEqual(self.run_installer("--uninstall")[0], 0)
+
+    def test_it_refuses_a_version_scoped_plugin_cache(self):
+        cache = self.root / "plugins/cache/lazyants/mpp/1.9.0/skills/code-limits/scripts"
+        with patch.object(I, "SCRIPTS", cache):
+            code, _, err = self.run_installer()
+        self.assertEqual(code, 1)
+        self.assertIn("version-scoped plugin cache", err)
+        self.assertFalse(self.app.exists())
+
+    def test_it_names_the_missing_compiler_and_the_wrong_system(self):
+        with patch.object(I.shutil, "which", lambda tool: None):
+            self.assertIn("xcode-select --install", self.run_installer()[2])
+        with patch.object(I, "on_macos", lambda: False):
+            self.assertIn("need macOS", self.run_installer()[2])
+
+
+class AgreementTests(unittest.TestCase):
+    """Names spelled in more than one language. A mismatch breaks the widget without an error."""
+
+    def setUp(self):
+        self.widget = (WIDGET / "CodeLimitWidget.swift").read_text()
+        self.app = (WIDGET / "CodeLimitApp.swift").read_text()
+
+    def test_the_button_description_names_the_compiled_type(self):
+        intent = re.search(r"struct (\w+): AppIntent", self.widget).group(1)
+        actions = json.loads(
+            (WIDGET / "Metadata.appintents/extract.actionsdata").read_text())["actions"]
+        self.assertEqual(list(actions), [intent])
+        module = I.WIDGET_MODULE
+        mangled = f"{len(module)}{module}{len(intent)}{intent}V"
+        action = actions[intent]
+        self.assertEqual(
+            (action["identifier"], action["fullyQualifiedTypeName"], action["mangledTypeName"],
+             action["mangledTypeNameV2"]), (intent, f"{module}.{intent}", mangled, mangled))
+
+    def test_every_side_uses_the_same_files(self):
+        self.assertIn(f'home + "/{I.STATE}"', self.widget)
+        self.assertIn('directory + "/snapshot.json"', self.widget)
+        self.assertIn('directory + "/refresh-request"', self.widget)
+        self.assertIn(f'"/{I.REQUEST}"', self.app)
+
+    def test_the_app_redraws_the_kind_the_widget_declares(self):
+        kind = re.search(r'StaticConfiguration\(kind: "([^"]+)"', self.widget).group(1)
+        self.assertIn(f'reloadTimelines(ofKind: "{kind}")', self.app)
+
+
+if __name__ == "__main__":
+    unittest.main()

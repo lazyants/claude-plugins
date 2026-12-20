@@ -7,7 +7,8 @@ description: >-
   the most allowance left or when limits reset. Ships scripts/report_limits.py, installable
   as code-limit: live Claude statistics, optional one-token quota-header fallback, cached
   observations with provenance, live Codex account/rateLimits/read, agy's local /usage
-  answer, JSON and vendor filters.
+  answer, JSON and vendor filters. Also ships a macOS widget of the same figures
+  (scripts/install_widget.py) for Notification Center or the desktop.
   Discovers actual windows rather than assuming every plan has a five-hour limit. Plugin-store
   isolation and profile configuration belong to the sibling skills.
 ---
@@ -478,3 +479,48 @@ If either legacy name resolves somewhere else, re-run the installer with that di
 with whatever provider-specific logic it had, which is the gap this command closes.
 
 To uninstall, remove the files -- they are the whole installation.
+
+## The macOS widget
+
+The same figures in Notification Center or on the desktop, in three sizes, read again every 30
+minutes and when you press the button on the widget. Needs macOS 14 or newer and the Command Line
+Tools (`xcode-select --install`); Xcode and an Apple developer account are not needed. Tested on
+macOS 27 only.
+
+```
+python3 scripts/install_widget.py
+python3 scripts/install_widget.py -- --vendor claude     # options after -- go to the report
+python3 scripts/install_widget.py --uninstall
+```
+
+Then add it: click the clock in the menu bar, choose **Edit Widgets**, and search for **Code
+Limit**. Run the installer from a version-stable copy, for the reason given above, and run it again
+after a plugin update. `--report PATH` makes the widget run another copy of `report_limits.py`.
+
+**What it shows.** One row per account. Of a limit's windows it shows the one that stops you: the
+fullest open one, or, when several are full, the one that resets last.
+
+- `84%` and `1d 4h`: used so far, and the time until the reset. The colours are the report's.
+- `in 2h`: the limit is used up and comes back in two hours. The row is dimmed, so the accounts you
+  can still use stand out. `full` is the same without a known reset time.
+- `reset`: the window has ended since the last read. The old percentage says nothing any more.
+- `40%?`: not certain. Another window of that limit could not be read, or the figure comes from
+  Claude Code's on-disk cache.
+- `rate-limited`, `token-expired` and so on: the account was not read, with the report's own reason.
+- A warning sign and `3h ago` instead of a clock time: the figures are more than 65 minutes old.
+
+agy has two limits per account, so its rows have two columns. Vouchers and credit balances are not
+on the widget, because `--json` does not carry them. Every size says `+N more` when there are
+more accounts than rows; the smallest has room for eight.
+
+**What runs in the background.** A LaunchAgent, `de.lazy-ants.code-limit.refresh`, runs
+`scripts/widget_refresh.py`: it runs the report with `--json`, writes
+`~/Library/Application Support/code-limit/snapshot.json` and redraws the widget. The snapshot holds
+account names and figures, no paths and no credentials. The widget itself is sandboxed: it can read
+that folder and write one file in it, the request the button leaves for the agent.
+
+Each read does what one `code-limit` run does: a request per Claude Code profile, a Codex
+app-server per home, and a session log in each agy account. It never sends the paid quota check,
+and the installer refuses `--quota-probe`. Both the schedule and the redraw are best effort: a
+sleeping Mac skips reads, and macOS may delay a redraw. If the widget stays old, the reason is in
+`refresh.log` in the same folder.

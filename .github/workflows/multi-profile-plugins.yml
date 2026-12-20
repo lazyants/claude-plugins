@@ -101,6 +101,17 @@ jobs:
       - name: install_code_limit.test.py
         run: python3 plugins/multi-profile-plugins/tests/install_code_limit.test.py
 
+      # The macOS widget's two Python halves. The snapshot suite decides which figure stands for a
+      # limit and runs the shipped report end to end over a fixture HOME with no Keychain. The
+      # installer suite replaces every macOS tool with a recording stub, so both run here; it also
+      # compares the names Swift, Python and the button's metadata have to agree on, because a
+      # mismatch there kills the button without an error anywhere.
+      - name: widget_refresh.test.py
+        run: python3 plugins/multi-profile-plugins/tests/widget_refresh.test.py
+
+      - name: install_widget.test.py
+        run: python3 plugins/multi-profile-plugins/tests/install_widget.test.py
+
       # The report's own entry point against the same empty HOME: with no profile of either
       # vendor present it must say so and exit 1, rather than tracebacking or printing a clean
       # table over nothing.
@@ -124,3 +135,29 @@ jobs:
         env:
           HOME: ${{ runner.temp }}
         run: python3 plugins/multi-profile-plugins/skills/multi-profile-codex/scripts/inspect_codex_profiles.py
+
+  # The stubs above cannot tell whether the Swift compiles or the bundle is one macOS would load.
+  # This builds the real thing with the installer's own code. Loading it needs a logged-in desktop,
+  # so that part stays a manual check.
+  widget-build:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'
+
+      - name: Build and sign the widget
+        run: python3 plugins/multi-profile-plugins/skills/code-limits/scripts/install_widget.py --build-only "$RUNNER_TEMP/widget"
+
+      - name: The bundle is signed, sandboxed and carries the button's metadata
+        run: |
+          widget="$RUNNER_TEMP/widget/Code Limit.app/Contents/PlugIns/CodeLimitWidget.appex"
+          codesign --verify --deep --strict "$RUNNER_TEMP/widget/Code Limit.app"
+          codesign --display --entitlements "$RUNNER_TEMP/entitlements" --xml "$widget"
+          grep -q com.apple.security.app-sandbox "$RUNNER_TEMP/entitlements"
+          test -s "$widget/Contents/Resources/Metadata.appintents/extract.actionsdata"

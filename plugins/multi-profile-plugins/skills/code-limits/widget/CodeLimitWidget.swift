@@ -1,0 +1,346 @@
+// The code-limit widget. Draws the snapshot scripts/widget_refresh.py writes; it runs in a sandbox
+// and can do nothing else. Which figure stands for a limit is decided there, not here: this file
+// decides only what depends on the clock.
+
+import AppIntents
+import SwiftUI
+import WidgetKit
+
+// MARK: - Snapshot
+
+struct Cell: Decodable { let percent: Double?; let resets_at: String?; let uncertain: Bool }
+struct Account: Decodable { let name: String; let problem: String?; let cells: [Cell?] }
+struct Vendor: Decodable { let title: String; let columns: [String]; let more_columns: Int; let rows: [Account] }
+struct Snapshot: Decodable { let schema_version: Int; let observed_at: String; let sections: [Vendor] }
+
+enum Store {
+    // The sandbox reports its own container as the home directory, so ask the user database.
+    static let home = String(cString: getpwuid(getuid()).pointee.pw_dir)
+    static let directory = home + "/Library/Application Support/code-limit"
+    static let snapshot = directory + "/snapshot.json"
+    static let request = directory + "/refresh-request"
+
+    static func load() -> Snapshot? {
+        guard let data = FileManager.default.contents(atPath: snapshot),
+              let value = try? JSONDecoder().decode(Snapshot.self, from: data),
+              value.schema_version == 1, date(value.observed_at) != nil else { return nil }
+        return value
+    }
+
+    static func written() -> Date? {
+        try? FileManager.default.attributesOfItem(atPath: snapshot)[.modificationDate] as? Date
+    }
+
+    /// Python writes microseconds only when there are some, and the parser takes one shape.
+    static func date(_ text: String?) -> Date? {
+        guard let text else { return nil }
+        return ISO8601DateFormatter().date(
+            from: text.replacingOccurrences(of: #"\.\d+"#, with: "", options: .regularExpression))
+    }
+}
+
+// MARK: - Refresh button
+
+/// Asks launchd for a read by touching the file its agent watches, then waits for the result, so
+/// the redraw macOS does when this returns already has the new figures.
+///
+/// macOS finds this action through Metadata.appintents, which is written by hand because only
+/// Xcode can generate it. Rename the type or the module and the button stops working without an
+/// error; tests/install_widget.test.py compares the two.
+struct RefreshIntent: AppIntent {
+    static let title: LocalizedStringResource = "Refresh"
+    static let isDiscoverable = false
+
+    func perform() async throws -> some IntentResult {
+        let before = Store.written()
+        try Data(String(Date.now.timeIntervalSince1970).utf8).write(to: URL(fileURLWithPath: Store.request))
+        let deadline = Date.now.addingTimeInterval(25)
+        while Store.written() == before && Date.now < deadline {
+            try await Task.sleep(for: .milliseconds(300))
+        }
+        return .result()
+    }
+}
+
+// MARK: - Timeline
+
+struct Entry: TimelineEntry { let date: Date; let snapshot: Snapshot? }
+
+struct Provider: TimelineProvider {
+    func placeholder(in context: Context) -> Entry { Entry(date: .now, snapshot: nil) }
+    func getSnapshot(in context: Context, completion: @escaping (Entry) -> Void) {
+        completion(Entry(date: .now, snapshot: Store.load()))
+    }
+    /// Ninety minutes of entries reach past the point where a snapshot counts as old, so the
+    /// warning shows even if nothing ever asks for another timeline.
+    func getTimeline(in context: Context, completion: @escaping (Timeline<Entry>) -> Void) {
+        let snapshot = Store.load(), now = Date.now
+        completion(Timeline(entries: (0...18).map {
+            Entry(date: now.addingTimeInterval(Double($0) * 300), snapshot: snapshot)
+        }, policy: .atEnd))
+    }
+}
+
+// MARK: - What a cell says at a given moment
+
+enum Tone { static let good = Color(red: 0.04, green: 0.675, blue: 0.137)
+    static let warning = Color(red: 0.984, green: 0.702, blue: 0.082)
+    static let critical = Color(red: 0.863, green: 0.235, blue: 0.239) }
+
+func remaining(_ from: Date, _ to: Date) -> String {
+    let minutes = max(1, Int((to.timeIntervalSince(from) / 60).rounded(.up)))
+    return minutes >= 1440 ? "\(minutes / 1440)d \(minutes % 1440 / 60)h"
+        : minutes >= 60 ? "\(minutes / 60)h" : "\(minutes)m"
+}
+
+struct Reading {
+    var text = "", reset = "", spoken = "", fill = 0.0, tone = Color.gray, muted = true
+
+    init(_ cell: Cell, at now: Date) {
+        let doubt = cell.uncertain ? "?" : ""
+        guard let percent = cell.percent else { text = "?"; spoken = "not read"; return }
+        let resets = Store.date(cell.resets_at)
+        if let resets, resets <= now { text = "reset"; spoken = "limit has reset"; return }
+        tone = percent >= 80 ? Tone.critical : percent >= 50 ? Tone.warning : Tone.good
+        let left = resets.map { remaining(now, $0) }
+        if percent >= 99.5 {
+            text = (left.map { "in " + $0.prefix { $0 != " " } } ?? "full") + doubt
+            spoken = "used up" + (left.map { ", back in \($0)" } ?? "")
+        } else {
+            muted = false
+            fill = percent / 100
+            text = "\(Int(percent.rounded()))%" + doubt
+            reset = left ?? ""
+            spoken = "\(Int(percent.rounded())) percent used" + (left.map { ", resets in \($0)" } ?? "")
+        }
+        if cell.uncertain { spoken += ", uncertain" }
+    }
+}
+
+// MARK: - Pieces
+
+struct Meter: View {
+    let reading: Reading
+    var body: some View {
+        GeometryReader { space in
+            ZStack(alignment: .leading) {
+                Capsule().fill(reading.tone.opacity(0.22))
+                if reading.fill > 0 {
+                    Capsule().fill(reading.tone).frame(width: max(5, space.size.width * reading.fill)).widgetAccentable()
+                }
+            }
+        }.frame(height: 5)
+    }
+}
+
+struct CellView: View {
+    let cell: Cell, now: Date, showsReset: Bool
+    var body: some View {
+        let reading = Reading(cell, at: now)
+        HStack(spacing: 5) {
+            Meter(reading: reading)
+            Text(reading.text).font(.system(size: 11, weight: reading.muted ? .regular : .semibold).monospacedDigit())
+                .foregroundStyle(reading.muted ? .secondary : .primary)
+                .lineLimit(1).minimumScaleFactor(0.7).frame(width: 36, alignment: .trailing)
+            if showsReset {
+                Text(reading.reset).font(.system(size: 10).monospacedDigit()).foregroundStyle(.secondary)
+                    .fixedSize().frame(width: 39, alignment: .trailing)
+            }
+        }
+    }
+}
+
+struct AccountRow: View {
+    let account: Account, now: Date, nameWidth: CGFloat, height: CGFloat
+    var columns: [String] = [], showsReset = false
+
+    var spoken: String {
+        let cells = account.cells.enumerated().compactMap { index, cell in
+            cell.map { (columns.indices.contains(index) ? columns[index] + " " : "") + Reading($0, at: now).spoken }
+        }
+        return account.name + ", " + (account.problem.map { "not read: \($0)" } ?? cells.joined(separator: ", "))
+    }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(account.name).font(.system(size: 11, weight: .medium)).lineLimit(1).truncationMode(.middle)
+                .frame(width: nameWidth, alignment: .leading)
+            if let problem = account.problem {
+                Text(problem).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+            } else {
+                ForEach(Array(account.cells.enumerated()), id: \.offset) { _, cell in
+                    if let cell { CellView(cell: cell, now: now, showsReset: showsReset) } else { Color.clear }
+                }
+            }
+        }
+        .frame(height: height).accessibilityElement(children: .ignore).accessibilityLabel(spoken)
+    }
+}
+
+struct Heading: View {
+    let title: String
+    var columns: [String] = [], more = 0, nameWidth: CGFloat = 0
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(title + (more > 0 ? " +\(more)" : "")).fixedSize()
+                .frame(width: columns.isEmpty ? nil : nameWidth, alignment: .leading)
+            ForEach(columns, id: \.self) {
+                Text($0).lineLimit(1).minimumScaleFactor(0.7).frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if columns.isEmpty { Spacer(minLength: 0) }
+        }.font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
+    }
+}
+
+struct RefreshControl: View {
+    let observed: Date?, now: Date
+    var body: some View {
+        HStack(spacing: 4) {
+            if let observed {
+                let old = now.timeIntervalSince(observed) > 65 * 60
+                if old { Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 9)).foregroundStyle(Tone.warning) }
+                Text(old ? remaining(observed, now) + " ago" : observed.formatted(.dateTime.hour().minute()))
+                    .font(.system(size: 10).monospacedDigit()).foregroundStyle(.secondary).fixedSize()
+                    .accessibilityLabel(old ? "Old data, read \(remaining(observed, now)) ago" : "Read at \(observed.formatted(.dateTime.hour().minute()))")
+            }
+            Button(intent: RefreshIntent()) {
+                Image(systemName: "arrow.clockwise").font(.system(size: 10, weight: .bold)).frame(width: 20, height: 18)
+                    .background(.primary.opacity(0.1), in: RoundedRectangle(cornerRadius: 6))
+            }.buttonStyle(.plain).accessibilityLabel("Refresh")
+        }
+    }
+}
+
+struct More: View {
+    let count: Int, height: CGFloat
+    var body: some View {
+        Text("+\(count) more").font(.system(size: 10)).foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: .leading).frame(height: height)
+    }
+}
+
+// MARK: - Sizes
+
+/// Splits rows to fit `capacity` lines, the last of which says how many were left out.
+func fit<T>(_ rows: [T], _ capacity: Int) -> (shown: [T], left: Int) {
+    rows.count <= capacity ? (rows, 0) : (Array(rows.prefix(capacity - 1)), rows.count - capacity + 1)
+}
+
+struct Column: View {
+    let rows: [Account], now: Date, nameWidth: CGFloat, height: CGFloat, capacity: Int
+    var columns: [String] = []
+    var body: some View {
+        let part = fit(rows, capacity)
+        ForEach(Array(part.shown.enumerated()), id: \.offset) { _, row in
+            AccountRow(account: row, now: now, nameWidth: nameWidth, height: height, columns: columns)
+        }
+        if part.left > 0 { More(count: part.left, height: height) }
+    }
+}
+
+struct SmallView: View {
+    let snapshot: Snapshot, now: Date
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack { Heading(title: "Limits"); RefreshControl(observed: Store.date(snapshot.observed_at), now: now) }.frame(height: 18)
+            Column(rows: snapshot.sections.flatMap(\.rows), now: now, nameWidth: 58, height: 15, capacity: 8)
+        }
+    }
+}
+
+struct MediumView: View {
+    let snapshot: Snapshot, now: Date
+    var body: some View {
+        // A vendor with named columns takes the right half; without one the accounts fill both.
+        let split = snapshot.sections.last { !$0.columns.isEmpty }
+        let others = snapshot.sections.filter { $0.title != split?.title }.flatMap(\.rows)
+        let left = split == nil ? Array(others.prefix(7)) : others
+        HStack(alignment: .top, spacing: 14) {
+            VStack(spacing: 0) {
+                HStack { Heading(title: "Limits"); RefreshControl(observed: Store.date(snapshot.observed_at), now: now) }.frame(height: 18)
+                Column(rows: left, now: now, nameWidth: 58, height: 17, capacity: 7)
+            }
+            VStack(spacing: 0) {
+                if let split {
+                    Heading(title: split.title, columns: split.columns, more: split.more_columns, nameWidth: 29).frame(height: 18)
+                    Column(rows: split.rows, now: now, nameWidth: 29, height: 17, capacity: 7, columns: split.columns)
+                } else {
+                    Color.clear.frame(height: 18)
+                    Column(rows: Array(others.dropFirst(7)), now: now, nameWidth: 58, height: 17, capacity: 7)
+                }
+            }
+        }
+    }
+}
+
+struct LargeView: View {
+    let snapshot: Snapshot, now: Date
+
+    /// Rows per section that fit the height, filled in reading order.
+    func plan(_ height: CGFloat) -> (shown: [(Vendor, [Account])], left: Int) {
+        let total = snapshot.sections.reduce(0) { $0 + $1.rows.count }
+        let capacity = max(1, Int((height - CGFloat(snapshot.sections.count) * 24 + 4) / 16.5))
+        var budget = total <= capacity ? total : capacity - 1, shown: [(Vendor, [Account])] = []
+        for section in snapshot.sections where budget > 0 {
+            shown.append((section, Array(section.rows.prefix(budget))))
+            budget -= shown.last!.1.count
+        }
+        return (shown, total - shown.reduce(0) { $0 + $1.1.count })
+    }
+
+    var body: some View {
+        GeometryReader { space in
+            let part = plan(space.size.height)
+            VStack(spacing: 0) {
+                ForEach(Array(part.shown.enumerated()), id: \.offset) { index, item in
+                    let (section, rows) = item
+                    HStack {
+                        Heading(title: section.title, columns: section.columns, more: section.more_columns, nameWidth: 62)
+                        if index == 0 { RefreshControl(observed: Store.date(snapshot.observed_at), now: now) }
+                    }.frame(height: 20).padding(.top, index == 0 ? 0 : 4)
+                    ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                        AccountRow(account: row, now: now, nameWidth: 62, height: 16.5, columns: section.columns,
+                                   showsReset: section.columns.isEmpty)
+                    }
+                }
+                if part.left > 0 { More(count: part.left, height: 16.5) }
+            }
+        }
+    }
+}
+
+struct RootView: View {
+    @Environment(\.widgetFamily) var family
+    let entry: Entry
+    var body: some View {
+        Group {
+            if let snapshot = entry.snapshot, !snapshot.sections.isEmpty {
+                switch family {
+                case .systemSmall: SmallView(snapshot: snapshot, now: entry.date)
+                case .systemMedium: MediumView(snapshot: snapshot, now: entry.date)
+                default: LargeView(snapshot: snapshot, now: entry.date)
+                }
+            } else {
+                VStack(spacing: 8) {
+                    Text("No data yet").font(.system(size: 12)).foregroundStyle(.secondary)
+                    RefreshControl(observed: nil, now: entry.date)
+                }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .invalidatableContent()
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .padding(13)
+        .containerBackground(.background, for: .widget)
+    }
+}
+
+@main struct CodeLimitWidget: Widget {
+    var body: some WidgetConfiguration {
+        StaticConfiguration(kind: "code-limit", provider: Provider()) { RootView(entry: $0) }
+            .configurationDisplayName("Code Limit")
+            .description("Usage limits of your Claude Code, Codex and agy accounts.")
+            .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
+            .contentMarginsDisabled()
+    }
+}
