@@ -2,6 +2,18 @@
 
 All notable changes to `lazyants/claude-plugins` are documented here, with one exception: **`literary-translator` keeps its own changelog at [`plugins/literary-translator/CHANGELOG.md`](plugins/literary-translator/CHANGELOG.md)** — its releases after 1.1.0, and its Known limitations, live there, and the `[literary-translator 1.1.0]` entry below is frozen rather than continued. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning is per-plugin, not repo-wide.
 
+## [multi-profile-plugins 1.9.1] — 2026-12-20
+
+### Fixed
+
+- `code-limit` and the macOS widget no longer make macOS show "Keychain Not Found" for
+  "antigravity" when a second `agy` account is set up. The dialog came back about once an hour, once
+  per account: agy renews its sign-in and tries the Keychain first, and a `~/.agy*` HOME has none.
+  The report now tells agy to use the token file it already keeps there. Your own `agy` account
+  still uses the Keychain.
+- The `multi-profile-agy` skill puts the same setting (`AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`) in the
+  `agy2` shim. If you made a shim from the earlier version, add it there too.
+
 ## [multi-profile-plugins 1.9.0] — 2026-12-20
 
 ### Added

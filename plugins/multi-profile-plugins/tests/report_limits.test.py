@@ -121,7 +121,8 @@ record = os.environ.get("STUB_AGY_RECORD")
 if record:
     with open(record, "a", encoding="utf-8") as handle:
         print(json.dumps({"argv": sys.argv[1:], "home": os.environ.get("HOME"),
-                          "no_update": os.environ.get("AGY_CLI_DISABLE_AUTO_UPDATE")}),
+                          "no_update": os.environ.get("AGY_CLI_DISABLE_AUTO_UPDATE"),
+                          "file_token": os.environ.get("AGY_CLI_FORCE_FILE_TOKEN_STORAGE")}),
               file=handle)
 # Per-account behaviour is keyed by HOME, which is how agy itself tells accounts apart.
 home = os.environ.get("HOME", "")
@@ -3817,6 +3818,9 @@ check("98 two agy accounts: each is read with its own HOME, and an .agy* dir agy
       " is not an account",
       sorted({call["home"] for call in d98.agy_calls})
       == sorted([str(home98), str(home98 / ".agy2")]), str(d98.agy_calls))
+check("98 two agy accounts: only the alternate is kept off the Keychain its HOME does not have",
+      {(call["home"], call["file_token"]) for call in d98.agy_calls}
+      == {(str(home98), None), (str(home98 / ".agy2"), "1")}, str(d98.agy_calls))
 
 root99 = Path(tempfile.mkdtemp(prefix="report-limits-agy-99-"))
 d99 = agy_run("99", root=root99, prep=agy2_prep, extra={"STUB_AGY_MODES": json.dumps({
@@ -3868,7 +3872,7 @@ if failures:
 # The count this revision actually runs, not a floor left behind by an older one. A stale floor
 # lets every check a revision ADDED disappear while the suite still prints PASS -- 53 of them, at
 # the point this was noticed. Raise it with the suite.
-MIN_CHECKS = 1065
+MIN_CHECKS = 1066
 if checks < MIN_CHECKS:
     print(f"FAIL: only {checks} checks ran, expected at least {MIN_CHECKS}")
     sys.exit(1)

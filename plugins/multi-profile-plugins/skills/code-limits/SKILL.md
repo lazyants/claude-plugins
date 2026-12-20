@@ -208,7 +208,9 @@ used) reads `unopened`.
   ignores it); it finds its account under `HOME`. The report reads the account a plain `agy` uses,
   printed as `agy`, and every second account kept in a `~/.agy*` HOME that has a
   `.gemini/antigravity-cli` folder, printed by its name without the dot (`~/.agy2` → `agy2`). Each
-  is read with its own `HOME`. Setting one up is in
+  is read with its own `HOME`, and a second account also with
+  `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`, so agy renews its sign-in in its own token file and macOS
+  does not show a "Keychain Not Found" dialog. Setting one up is in
   [the multi-profile-agy skill](../multi-profile-agy/SKILL.md).
 - **agy never ran here.** When `~/.gemini/antigravity-cli` and every alternate are absent, default
   mode prints a note and keeps the exit status; `--vendor agy` treats the same absence as

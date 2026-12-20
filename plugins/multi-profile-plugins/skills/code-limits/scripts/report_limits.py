@@ -1623,7 +1623,14 @@ def _agy_env(root: Path) -> dict:
     # agy finds its account under $HOME, so HOME is what selects the account read: the user's own
     # for `agy`, an alternate account's directory for each `~/.agy*`. The Homebrew wrapper sets
     # the update switch too; a usage read must not be what starts a self-update.
-    return dict(os.environ, HOME=str(root), AGY_CLI_DISABLE_AUTO_UPDATE="true")
+    env = dict(os.environ, HOME=str(root), AGY_CLI_DISABLE_AUTO_UPDATE="true")
+    if root.name.startswith(".agy"):
+        # macOS finds no keychain under an alternate HOME. agy renews its sign-in about once an
+        # hour and tries the Keychain first, so each account raised a "Keychain Not Found" dialog
+        # before agy fell back to the token file it already uses. This names that file up front.
+        # Never for the user's own account: its sign-in IS a Keychain item.
+        env["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] = "1"
+    return env
 
 
 def _agy_root(data_dir: Path) -> Path:
