@@ -273,12 +273,12 @@ class RunTests(unittest.TestCase):
         self.assertIn("could not redraw", done.stderr)
         self.assertTrue(self.snapshot.exists())
 
-    def shipped(self, home, agy="#!/bin/sh\nexit 44\n"):
+    def shipped(self, home, **scripts):
         """Run the real report over `home`. With no token to send it never opens a connection."""
         stubs = self.root / "bin"
         stubs.mkdir(exist_ok=True)
         for name in ("security", "claude", "codex", "agy"):
-            (stubs / name).write_text(agy if name == "agy" else "#!/bin/sh\nexit 44\n")
+            (stubs / name).write_text(scripts.get(name, "#!/bin/sh\nexit 44\n"))
             (stubs / name).chmod(0o755)
         return self.run_script(report=SCRIPTS / "report_limits.py", HOME=str(home),
                                PATH=f"{stubs}{os.pathsep}{os.environ['PATH']}")

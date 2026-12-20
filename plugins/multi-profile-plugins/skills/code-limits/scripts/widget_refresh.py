@@ -93,8 +93,8 @@ def binding_window(records: list[dict]) -> dict | None:
     read = [r for r in records if r["kind"] in KINDS and r["percent"] is not None]
     if not read:
         return None
-    best = min(KINDS.index(r["kind"]) for r in read)
-    read = [r for r in read if KINDS.index(r["kind"]) == best]
+    best = min((r["kind"] for r in read), key=KINDS.index)
+    read = [r for r in read if r["kind"] == best]
     full = [r for r in read if r["percent"] >= FULL]
     if full:
         return max(full, key=_resets)
@@ -151,14 +151,14 @@ def build_section(vendor: str, profiles: list[dict]) -> dict:
                        or "no limits reported")
         accounts.append(cells)
         rows.append({"name": account_name(vendor, profile["path"]), "problem": problem})
-    titles = list(dict.fromkeys(title for cells in accounts for title in cells))
     single = all(len(cells) <= 1 for cells in accounts) and vendor != "agy"
-    columns = [] if single else titles[:MAX_COLUMNS]
+    titles = [] if single else list(dict.fromkeys(title for cells in accounts for title in cells))
+    columns = titles[:MAX_COLUMNS]
     for row, cells in zip(rows, accounts):
         row["cells"] = (list(cells.values()) if single or row["problem"]
                         else [cells.get(title) for title in columns])
     return {"title": TITLES.get(vendor, vendor), "columns": columns,
-            "more_columns": 0 if single else len(titles) - len(columns), "rows": rows}
+            "more_columns": len(titles) - len(columns), "rows": rows}
 
 
 def build_snapshot(report: dict) -> dict:

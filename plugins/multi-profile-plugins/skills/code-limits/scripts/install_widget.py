@@ -34,6 +34,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from xml.parsers.expat import ExpatError
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from install_code_limit import REPORT_NAME, VERSION_CACHE_REFUSAL, in_version_cache  # noqa: E402
@@ -149,7 +150,7 @@ def refuse_foreign(app: Path) -> None:
             info = plistlib.loads((app / "Contents" / "Info.plist").read_bytes())
             if info.get("CFBundleIdentifier") == APP_ID:
                 return
-    except (OSError, ValueError, AttributeError, plistlib.InvalidFileException):
+    except (OSError, ValueError, AttributeError, ExpatError):
         pass
     raise InstallError(f"{app} exists and is not this widget -- move it away first")
 
@@ -274,9 +275,10 @@ def install(home: Path, app: Path, plist: Path, report: Path, report_args: list[
     # Not in ~/Applications: macOS lists apps it sees there, and would list the unfinished one.
     with tempfile.TemporaryDirectory(dir=state, prefix="build-") as scratch:
         swap_in(build(Path(scratch)), app)
+    # Before the app opens: opening it asks for a read, and the old agent would start one.
+    unload_agent()
     register(app)
 
-    unload_agent()
     plist.parent.mkdir(parents=True, exist_ok=True)
     plist.write_bytes(plistlib.dumps(agent_plist(home, app, report, report_args)))
     (state / LOG_NAME).unlink(missing_ok=True)

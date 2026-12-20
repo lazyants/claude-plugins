@@ -84,9 +84,13 @@ enum Tone { static let good = Color(red: 0.04, green: 0.675, blue: 0.137)
 
 func remaining(_ from: Date, _ to: Date) -> String {
     let minutes = max(1, Int((to.timeIntervalSince(from) / 60).rounded(.up)))
-    return minutes >= 1440 ? "\(minutes / 1440)d \(minutes % 1440 / 60)h"
-        : minutes >= 60 ? "\(minutes / 60)h" : "\(minutes)m"
+    if minutes >= 1440 { return "\(minutes / 1440)d \(minutes % 1440 / 60)h" }
+    if minutes >= 60 { return "\(minutes / 60)h" }
+    return "\(minutes)m"
 }
+
+/// `1d 4h` -> `1d`, where there is no room for both.
+func largestUnit(_ duration: String) -> String { String(duration.prefix { $0 != " " }) }
 
 struct Reading {
     var text = "", reset = "", spoken = "", fill = 0.0, tone = Color.gray, muted = true
@@ -99,7 +103,7 @@ struct Reading {
         tone = percent >= 80 ? Tone.critical : percent >= 50 ? Tone.warning : Tone.good
         let left = resets.map { remaining(now, $0) }
         if percent >= 99.5 {
-            text = (left.map { "in " + $0.prefix { $0 != " " } } ?? "full") + doubt
+            text = (left.map { "in " + largestUnit($0) } ?? "full") + doubt
             spoken = "used up" + (left.map { ", back in \($0)" } ?? "")
         } else {
             muted = false
@@ -195,7 +199,7 @@ struct Heading: View {
 }
 
 struct RefreshControl: View {
-    let observed: Date?, now: Date
+    let snapshot: Snapshot?, now: Date
 
     /// Without AM or PM: it is shown only while the read is about an hour old.
     func clock(_ date: Date) -> String {
@@ -204,10 +208,10 @@ struct RefreshControl: View {
 
     var body: some View {
         HStack(spacing: 4) {
-            if let observed {
+            if let observed = Store.date(snapshot?.observed_at) {
                 let old = now.timeIntervalSince(observed) > 65 * 60
                 if old { Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 9)).foregroundStyle(Tone.warning) }
-                Text(old ? remaining(observed, now).prefix { $0 != " " } + " ago" : clock(observed))
+                Text(old ? largestUnit(remaining(observed, now)) + " ago" : clock(observed))
                     .font(.system(size: 10).monospacedDigit()).foregroundStyle(.secondary).fixedSize()
                     .accessibilityLabel(old ? "Old data, read \(remaining(observed, now)) ago" : "Read at \(clock(observed))")
             }
@@ -273,7 +277,7 @@ struct SmallView: View {
     var body: some View {
         let part = plan, named = part.shown.contains { $0.name.contains(" ") }
         VStack(spacing: 0) {
-            Heading(title: "Limits", control: RefreshControl(observed: Store.date(snapshot.observed_at), now: now)).frame(height: 18)
+            Heading(title: "Limits", control: RefreshControl(snapshot: snapshot, now: now)).frame(height: 18)
             ForEach(Array(part.shown.enumerated()), id: \.offset) { _, row in
                 AccountRow(account: row, now: now, nameWidth: named ? 76 : 58, height: 15)
             }
@@ -289,7 +293,7 @@ struct MediumView: View {
         let split = snapshot.sections.last { !$0.columns.isEmpty }
         let others = snapshot.sections.filter { $0.title != split?.title }.flatMap(\.rows)
         let left = split == nil ? Array(others.prefix(7)) : others
-        let control = RefreshControl(observed: Store.date(snapshot.observed_at), now: now)
+        let control = RefreshControl(snapshot: snapshot, now: now)
         HStack(alignment: .top, spacing: 14) {
             if !others.isEmpty {
                 VStack(spacing: 0) {
@@ -318,18 +322,20 @@ struct LargeView: View {
     func plan(_ height: CGFloat) -> (shown: [(Vendor, [Account])], left: Int) {
         let total = snapshot.sections.reduce(0) { $0 + $1.rows.count }
         let capacity = max(1, Int((height - CGFloat(snapshot.sections.count) * 24 + 4) / 16.5))
-        var budget = total <= capacity ? total : capacity - 1, shown: [(Vendor, [Account])] = []
+        let fitting = total <= capacity ? total : capacity - 1
+        var budget = fitting, shown: [(Vendor, [Account])] = []
         for section in snapshot.sections where budget > 0 {
-            shown.append((section, Array(section.rows.prefix(budget))))
-            budget -= shown.last!.1.count
+            let rows = Array(section.rows.prefix(budget))
+            shown.append((section, rows))
+            budget -= rows.count
         }
-        return (shown, total - shown.reduce(0) { $0 + $1.1.count })
+        return (shown, total - fitting)
     }
 
     var body: some View {
         GeometryReader { space in
             let part = plan(space.size.height)
-            let control = RefreshControl(observed: Store.date(snapshot.observed_at), now: now)
+            let control = RefreshControl(snapshot: snapshot, now: now)
             VStack(spacing: 0) {
                 ForEach(Array(part.shown.enumerated()), id: \.offset) { index, item in
                     let (section, rows) = item
@@ -361,7 +367,7 @@ struct RootView: View {
             } else {
                 VStack(spacing: 8) {
                     Text("No data yet").font(.system(size: 12)).foregroundStyle(.secondary)
-                    RefreshControl(observed: nil, now: entry.date)
+                    RefreshControl(snapshot: nil, now: entry.date)
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }

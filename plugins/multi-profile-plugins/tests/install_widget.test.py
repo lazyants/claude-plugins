@@ -59,7 +59,7 @@ exit 0
 """
 REPORT = """import json, sys
 print(json.dumps({"schema_version": 1, "observed_at": "2026-12-20T12:00:00+00:00",
-                  "warnings": sys.argv[1:], "notes": [], "profiles": []}))
+                  "profiles": []}))
 open(__file__ + ".args", "w").write("\\n".join(sys.argv[1:]))
 sys.exit(1)
 """
@@ -104,6 +104,12 @@ class InstallTests(unittest.TestCase):
         code, out, err = self.run_installer(*argv)
         self.assertEqual((code, err), (0, ""))
         return plistlib.loads(self.plist.read_bytes())
+
+    def refused(self, message, *argv):
+        code, out, err = self.run_installer(*argv)
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn(message, err)
+        return err
 
     def calls(self, tool):
         path = self.root / "calls"
@@ -155,32 +161,24 @@ class InstallTests(unittest.TestCase):
         (self.bin / "python3").write_text(
             f'#!/bin/sh\nexec "{sys.executable}" -c '
             '"import sys; sys.version_info = (3, 10, 14); exec(sys.argv[1])" "$2"\n')
-        code, _, err = self.run_installer()
-        self.assertEqual(code, 1)
-        self.assertIn("3.11 or newer", err)
+        self.refused("3.11 or newer")
         self.assertEqual(list(self.home.iterdir()), [])
 
     def test_a_first_read_that_fails_is_not_called_installed(self):
         (self.root / "bad-read").write_text(
             f"error: invalid choice: 'cladue'\n2026 {I.KEPT}: the report printed no JSON\n")
-        code, out, err = self.run_installer("--", "--vendor", "cladue")
-        self.assertEqual((code, out), (1, ""))
-        self.assertIn("the first read failed", err)
+        err = self.refused("the first read failed", "--", "--vendor", "cladue")
         self.assertIn("invalid choice: 'cladue'", err)
 
     def test_a_first_read_that_never_ends_is_not_called_installed(self):
         self.installed()  # an older snapshot is there, and it is not the answer
         (self.root / "bad-read").write_text("some tool's harmless chatter\n")
-        code, _, err = self.run_installer()
-        self.assertEqual(code, 1)
-        self.assertIn("has not finished", err)
+        self.refused("has not finished")
 
     def test_the_paid_quota_check_is_refused_in_every_spelling(self):
         for options in (["--quota-probe"], ["--quota-p"], ["--quota-model=x"],
                         ["--codex-home", "--quota-probe"]):
-            code, _, err = self.run_installer("--", *options)
-            self.assertEqual(code, 1, options)
-            self.assertIn("paid quota check", err)
+            self.refused("paid quota check", "--", *options)
         self.assertFalse(self.app.exists() or self.plist.exists())
 
     def test_the_bundle_carries_the_button_description_and_the_sandbox(self):
@@ -217,9 +215,7 @@ class InstallTests(unittest.TestCase):
         (self.app / "old").write_text("x")
         before, agent_calls = self.plist.read_bytes(), self.calls("launchctl")
         self.fail_next("swiftc", 1)
-        code, _, err = self.run_installer()
-        self.assertEqual(code, 1)
-        self.assertIn("compile the widget: swiftc says no", err)
+        self.refused("compile the widget: swiftc says no")
         self.assertTrue((self.app / "old").exists())
         self.assertEqual((self.plist.read_bytes(), self.calls("launchctl")), (before, agent_calls))
 
@@ -228,27 +224,23 @@ class InstallTests(unittest.TestCase):
         (self.app / "old").write_text("x")
         rename = os.rename
 
-        def second_fails(source, target, calls=[]):
-            calls.append(source)
-            if len(calls) == 2:
+        def new_copy_fails(source, target):
+            if target == self.app and source.name != "previous.app":
                 raise OSError("disk says no")
             rename(source, target)
 
-        with patch.object(I.os, "rename", second_fails):
-            code, _, err = self.run_installer()
-        self.assertEqual(code, 1)
-        self.assertIn("disk says no", err)
+        with patch.object(I.os, "rename", new_copy_fails):
+            self.refused("disk says no")
         self.assertTrue((self.app / "old").exists())
 
     def test_someone_elses_app_is_left_alone(self):
         contents = self.app / "Contents"
         contents.mkdir(parents=True)
-        for info in (plistlib.dumps({"CFBundleIdentifier": "com.example.other"}), b"not a plist"):
+        other = plistlib.dumps({"CFBundleIdentifier": "com.example.other"})
+        for info in (other, b"not a plist", other[:200]):
             (contents / "Info.plist").write_bytes(info)
             for argv in ((), ("--uninstall",)):
-                code, _, err = self.run_installer(*argv)
-                self.assertEqual(code, 1)
-                self.assertIn("is not this widget", err)
+                self.refused("is not this widget", *argv)
                 self.assertEqual((contents / "Info.plist").read_bytes(), info)
 
     def test_a_link_at_the_apps_name_is_not_ours(self):
@@ -256,7 +248,7 @@ class InstallTests(unittest.TestCase):
         elsewhere = self.root / "elsewhere.app"
         os.rename(self.app, elsewhere)
         self.app.symlink_to(elsewhere)
-        self.assertEqual(self.run_installer("--uninstall")[0], 1)
+        self.refused("is not this widget", "--uninstall")
         self.assertTrue(elsewhere.exists())
 
     def test_registration_is_checked_and_repeated(self):
@@ -266,15 +258,15 @@ class InstallTests(unittest.TestCase):
 
     def test_a_widget_macos_never_lists_is_an_error(self):
         self.fail_next("pluginkit", 99)
-        code, _, err = self.run_installer()
-        self.assertEqual(code, 1)
-        self.assertIn("did not list the widget", err)
+        self.refused("did not list the widget")
 
     def test_the_old_agent_is_unloaded_first_and_loading_is_retried(self):
         self.fail_next("launchctl", 3)
         self.installed()
         verbs = [call.split()[1] for call in self.calls("launchctl")]
         self.assertEqual(verbs, ["bootout", "bootstrap", "bootstrap", "bootstrap"])
+        order = [line.split()[0] for line in (self.root / "calls").read_text().splitlines()]
+        self.assertLess(order.index("launchctl"), order.index("open"))
 
     def test_uninstall_removes_everything_it_installed(self):
         self.installed()
@@ -305,20 +297,17 @@ class InstallTests(unittest.TestCase):
         cache.mkdir(parents=True)
         (cache / "report_limits.py").write_text(REPORT)
         with patch.object(I, "SCRIPTS", cache):
-            installer = self.run_installer()
-        report = self.run_installer("--report", str(cache / "report_limits.py"))
+            self.refused("version-scoped plugin cache")
         (self.root / "link.py").symlink_to(cache / "report_limits.py")
-        link = self.run_installer("--report", str(self.root / "link.py"))
-        for code, _, err in (installer, report, link):
-            self.assertEqual(code, 1)
-            self.assertIn("version-scoped plugin cache", err)
+        for report in (cache / "report_limits.py", self.root / "link.py"):
+            self.refused("version-scoped plugin cache", "--report", str(report))
         self.assertFalse(self.app.exists())
 
     def test_it_names_the_missing_compiler_and_the_wrong_system(self):
         with patch.object(I.shutil, "which", lambda tool: None):
-            self.assertIn("xcode-select --install", self.run_installer()[2])
+            self.refused("xcode-select --install")
         with patch.object(I, "on_macos", lambda: False):
-            self.assertIn("need macOS", self.run_installer()[2])
+            self.refused("need macOS")
 
 
 class AgreementTests(unittest.TestCase):
