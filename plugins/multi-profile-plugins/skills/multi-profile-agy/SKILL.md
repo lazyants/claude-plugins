@@ -6,7 +6,7 @@ description: >-
   account is agy run with a HOME of its own (an `agy2` shim with `HOME=~/.agy2`). Use when
   setting up or debugging a second agy account, choosing what the accounts share (global rules,
   plugins and MCP servers, agent memory), or when agy2 shows the first account's quota or asks to
-  sign in again.
+  sign in again, or when macOS shows "Keychain Not Found" for "antigravity".
 ---
 
 # A second Antigravity CLI (agy) account
@@ -34,6 +34,13 @@ keychain (measured), so agy cannot reach that item and stores the account's toke
 `$HOME/.gemini/antigravity-cli/antigravity-oauth-token`, mode 0600. Measured: signing in the
 second account left the first account's Keychain item unchanged.
 
+agy still tries the Keychain first each time it renews the sign-in, about once an hour. macOS then
+shows a dialog, "Keychain Not Found", naming "antigravity", and agy turns to the file only when you
+close the dialog or after 5 seconds (measured on agy 1.6.1). `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`
+sends agy straight to the file, with no dialog, so the shim below sets it. If the dialog appears,
+choose Cancel, not the button that resets the keychain. Do not set the variable for the first
+account: its token is in the Keychain, not in a file.
+
 **Never link `~/Library` into the second account's HOME.** The Keychain then becomes reachable
 again, and the second account would read, and overwrite, the first account's token.
 
@@ -59,7 +66,7 @@ before trusting it there.
 
    ```sh
    #!/bin/sh
-   HOME=/Users/you/.agy2 exec agy "$@"
+   HOME=/Users/you/.agy2 AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 exec agy "$@"
    ```
 
 4. Run `agy2` and sign in with the second Google account.
