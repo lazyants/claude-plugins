@@ -25,8 +25,9 @@ sys.modules[spec.name] = I
 spec.loader.exec_module(I)
 
 # Every stub appends its name and arguments to $STUB_LOG. `swiftc` leaves an executable where -o
-# points, `codesign` keeps a copy of the entitlements, and a file named fail-<tool> holds how many
-# calls of that tool are still to fail.
+# points, `codesign` keeps a copy of the entitlements, and `launchctl bootstrap` does what the
+# agent's first run would: it leaves a snapshot, or $STUB_LOG/bad-read in the log. A file named
+# fail-<tool> holds how many calls of that tool are still to fail.
 STUB = r"""#!/bin/sh
 tool=$(basename "$0")
 echo "$tool $*" >> "$STUB_LOG/calls"
@@ -48,7 +49,12 @@ echo "app $*" >> "%s/calls"
   esac
   previous=$argument
 done
-[ "$tool" = pluginkit ] && echo "     de.lazy-ants.code-limit.widget(1.0)"
+state="$HOME/Library/Application Support/code-limit"
+case "$tool $1" in
+  pluginkit*) echo "     de.lazy-ants.code-limit.widget(1.0)" ;;
+  "launchctl bootstrap") if [ -e "$STUB_LOG/bad-read" ]; then cp "$STUB_LOG/bad-read" "$state/refresh.log"
+                         else echo '{}' > "$state/snapshot.json"; fi ;;
+esac
 exit 0
 """
 REPORT = """import json, sys
@@ -125,13 +131,46 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(self.calls("app"), ["app --reload"])
 
     def test_a_relative_profile_is_pinned_to_where_it_was_typed(self):
-        (self.root / ".codex2").mkdir()
-        before = os.getcwd()
-        self.addCleanup(os.chdir, before)
+        (self.root / "codex").mkdir()  # a vendor's name is not a path, whatever lies here
+        self.addCleanup(os.chdir, os.getcwd())
         os.chdir(self.root)
-        agent = self.installed("--", "--codex-home", ".codex2", "--vendor", "codex")
-        self.assertEqual(agent["ProgramArguments"][-4:],
-                         ["--codex-home", str(self.root / ".codex2"), "--vendor", "codex"])
+        agent = self.installed("--", "--codex-home", ".codex2", "--claude-profile=.claude2",
+                               "--exclude-profile=~/.codex4", "--vendor", "codex")
+        arguments = agent["ProgramArguments"]
+        self.assertEqual(arguments[arguments.index("--") + 1:], [
+            "--codex-home", str(self.root / ".codex2"), f"--claude-profile={self.root}/.claude2",
+            f"--exclude-profile={self.home}/.codex4", "--vendor", "codex"])
+
+    def test_the_agent_finds_each_tool_where_the_shell_does(self):
+        other = self.root / "other"
+        other.mkdir()
+        for tool in ("claude", "codex"):
+            (other / tool).write_text("#!/bin/sh\n")
+            (other / tool).chmod(0o755)
+        with patch.dict(os.environ, {"PATH": f"{other}{os.pathsep}{self.bin}{os.pathsep}/nowhere"}):
+            path = I.agent_path().split(os.pathsep)
+        self.assertEqual(path, [str(other), str(self.bin), *I.SYSTEM_PATH])
+
+    def test_an_old_python_is_refused_before_anything_is_written(self):
+        (self.bin / "python3").write_text("#!/bin/sh\nexit 1\n")
+        code, _, err = self.run_installer()
+        self.assertEqual(code, 1)
+        self.assertIn("3.11 or newer", err)
+        self.assertEqual(list(self.home.iterdir()), [])
+
+    def test_a_first_read_that_fails_is_not_called_installed(self):
+        (self.root / "bad-read").write_text(
+            f"error: invalid choice: 'cladue'\n2026 {I.KEPT}: the report printed no JSON\n")
+        code, out, err = self.run_installer("--", "--vendor", "cladue")
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("the first read failed", err)
+        self.assertIn("invalid choice: 'cladue'", err)
+
+    def test_a_first_read_that_never_ends_is_not_called_installed(self):
+        (self.root / "bad-read").write_text("some tool's harmless chatter\n")
+        code, _, err = self.run_installer()
+        self.assertEqual(code, 1)
+        self.assertIn("has not finished", err)
 
     def test_the_paid_quota_check_is_refused_in_every_spelling(self):
         for option in ("--quota-probe", "--quota-p", "--quota-model=x"):
@@ -165,7 +204,8 @@ class InstallTests(unittest.TestCase):
         (self.app / "old").write_text("x")
         self.installed()
         self.assertFalse((self.app / "old").exists())
-        self.assertEqual([p.name for p in self.state.iterdir()], ["refresh-request"])
+        self.assertEqual(sorted(p.name for p in self.state.iterdir()),
+                         ["refresh-request", "snapshot.json"])
         self.assertEqual([p.name for p in self.app.parent.iterdir()], ["Code Limit.app"])
 
     def test_a_failed_build_changes_nothing(self):
@@ -238,12 +278,33 @@ class InstallTests(unittest.TestCase):
         self.assertEqual([p for p in (self.app, self.plist, self.state) if p.exists()], [])
         self.assertEqual(self.run_installer("--uninstall")[0], 0)
 
+    def test_uninstall_deletes_only_the_files_it_wrote(self):
+        self.state.mkdir(parents=True)
+        (self.state / "notes.txt").write_text("mine")
+        self.installed()
+        self.assertEqual(self.run_installer("--uninstall")[0], 0)
+        self.assertEqual([p.name for p in self.state.iterdir()], ["notes.txt"])
+
+    def test_build_only_touches_nothing_else_in_the_folder(self):
+        out = self.root / "out"
+        out.mkdir()
+        (out / "widget.entitlements").write_text("mine")
+        self.assertEqual(self.run_installer("--build-only", str(out))[0], 0)
+        self.assertEqual((out / "widget.entitlements").read_text(), "mine")
+        self.assertEqual(sorted(p.name for p in out.iterdir()),
+                         ["Code Limit.app", "widget.entitlements"])
+        self.assertEqual(list(self.home.iterdir()), [])
+
     def test_it_refuses_a_version_scoped_plugin_cache(self):
         cache = self.root / "plugins/cache/lazyants/mpp/1.9.0/skills/code-limits/scripts"
+        cache.mkdir(parents=True)
+        (cache / "report_limits.py").write_text(REPORT)
         with patch.object(I, "SCRIPTS", cache):
-            code, _, err = self.run_installer()
-        self.assertEqual(code, 1)
-        self.assertIn("version-scoped plugin cache", err)
+            installer = self.run_installer()
+        report = self.run_installer("--report", str(cache / "report_limits.py"))
+        for code, _, err in (installer, report):
+            self.assertEqual(code, 1)
+            self.assertIn("version-scoped plugin cache", err)
         self.assertFalse(self.app.exists())
 
     def test_it_names_the_missing_compiler_and_the_wrong_system(self):

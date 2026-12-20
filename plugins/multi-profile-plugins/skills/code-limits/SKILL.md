@@ -483,9 +483,9 @@ To uninstall, remove the files -- they are the whole installation.
 ## The macOS widget
 
 The same figures in Notification Center or on the desktop, in three sizes, read again every 30
-minutes and when you press the button on the widget. Needs macOS 14 or newer and the Command Line
-Tools (`xcode-select --install`); Xcode and an Apple developer account are not needed. Tested on
-macOS 27 only.
+minutes and when you press the button on the widget. Needs macOS 14 or newer, the Command Line
+Tools (`xcode-select --install`) and a `python3` of 3.11 or newer, which Apple's own is not. Xcode
+and an Apple developer account are not needed. Tested on macOS 27 only.
 
 ```
 python3 scripts/install_widget.py
@@ -504,12 +504,12 @@ fullest open one, or, when several are full, the one that resets last.
 - `in 2h`: the limit is used up and comes back in two hours. The row is dimmed, so the accounts you
   can still use stand out. `full` is the same without a known reset time.
 - `reset`: the window has ended since the last read. The old percentage says nothing any more.
-- `40%?`: not certain. Another window of that limit could not be read, or the figure comes from
-  Claude Code's on-disk cache.
+- `40%?`: not certain. Part of that account could not be read, another window may be the one that
+  stops you, or the figure comes from Claude Code's on-disk cache.
 - `rate-limited`, `token-expired` and so on: the account was not read, with the report's own reason.
 - A warning sign and `3h ago` instead of a clock time: the figures are more than 65 minutes old.
 
-agy has two limits per account, so its rows have two columns. Vouchers and credit balances are not
+agy has two limits per account, so its rows have two columns, or two lines in the smallest size. Vouchers and credit balances are not
 on the widget, because `--json` does not carry them. Every size says `+N more` when there are
 more accounts than rows; the smallest has room for eight.
 
@@ -524,3 +524,12 @@ app-server per home, and a session log in each agy account. It never sends the p
 and the installer refuses `--quota-probe`. Both the schedule and the redraw are best effort: a
 sleeping Mac skips reads, and macOS may delay a redraw. If the widget stays old, the reason is in
 `refresh.log` in the same folder.
+
+Uninstall the widget before you remove the plugin, or the agent goes on looking for its script. By
+hand, that is:
+
+```
+launchctl bootout gui/$(id -u)/de.lazy-ants.code-limit.refresh
+rm ~/Library/LaunchAgents/de.lazy-ants.code-limit.refresh.plist
+rm -r ~/Applications/Code\ Limit.app ~/Library/Application\ Support/code-limit
+```

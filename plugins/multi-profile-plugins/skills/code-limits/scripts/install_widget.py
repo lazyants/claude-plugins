@@ -15,14 +15,15 @@ developer account is involved, and none could help: a signature that travels nee
 The sandbox. macOS loads a widget only if it is sandboxed. Two narrow exceptions let it read the
 folder above and write one file in it, the request that asks launchd for a read.
 
-The background run never sends the paid quota check. `--quota-probe` is refused here because
-argparse would also accept `--quota-p`, so everything that starts with `--q` is.
+The background run never sends the paid quota check: `--quota-probe` is refused here, and so is
+everything else that starts with `--q`, because argparse would accept `--quota-p` for it.
 
 Python 3.11+, standard library only. Ships mode 644 -- run it through `python3`.
 """
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import platform
@@ -36,6 +37,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from install_code_limit import REPORT_NAME, VERSION_CACHE_REFUSAL, in_version_cache  # noqa: E402
+from widget_refresh import KEPT, SNAPSHOT_NAME  # noqa: E402
 
 SCRIPTS = Path(__file__).resolve().parent
 SOURCE = SCRIPTS.parent / "widget"
@@ -55,10 +57,14 @@ REGISTER_SECONDS = 6
 # Relative to the home directory, which is how a sandbox exception names a path.
 STATE = "Library/Application Support/code-limit"
 REQUEST = f"{STATE}/refresh-request"
+LOG_NAME = "refresh.log"
 
 # launchd starts a job with a bare PATH, and the report runs these by name.
 TOOLS = ("python3", "claude", "codex", "agy", "node")
 SYSTEM_PATH = ("/usr/bin", "/bin", "/usr/sbin", "/sbin")
+# Options of the report whose value is a path.
+PATH_OPTIONS = ("--claude-profile", "--codex-home", "--exclude-profile")
+FIRST_READ_SECONDS = 120
 
 
 class InstallError(Exception):
@@ -121,11 +127,11 @@ def build(into: Path) -> Path:
     run("compile the app", *swiftc, SOURCE / "CodeLimitApp.swift",
         "-o", app / "Contents" / "MacOS" / APP_EXECUTABLE)
 
-    entitlements = into / "widget.entitlements"
-    entitlements.write_bytes(plistlib.dumps(ENTITLEMENTS))
-    run("sign the widget", "codesign", "--force", "--sign", "-",
-        "--entitlements", entitlements, widget)
-    entitlements.unlink()
+    with tempfile.NamedTemporaryFile(suffix=".entitlements") as entitlements:
+        entitlements.write(plistlib.dumps(ENTITLEMENTS))
+        entitlements.flush()
+        run("sign the widget", "codesign", "--force", "--sign", "-",
+            "--entitlements", entitlements.name, widget)
     run("sign the app", "codesign", "--force", "--sign", "-", app)
     run("verify the signature", "codesign", "--verify", "--deep", "--strict", app)
     return app
@@ -162,9 +168,32 @@ def swap_in(built: Path, app: Path) -> None:
 
 
 def agent_path() -> str:
-    found = [os.path.dirname(os.path.abspath(place))
-             for place in map(shutil.which, TOOLS) if place]
-    return os.pathsep.join(dict.fromkeys([*found, *SYSTEM_PATH]))
+    """The user's own PATH, in its order, cut down to the directories the tools come from."""
+    used = {os.path.dirname(place) for place in map(shutil.which, TOOLS) if place}
+    mine = [entry for entry in os.environ.get("PATH", "").split(os.pathsep) if entry in used]
+    return os.pathsep.join(dict.fromkeys([*mine, *SYSTEM_PATH]))
+
+
+def check_python() -> None:
+    """The `python3` the agent will find, not the one running this. Apple's own is too old."""
+    try:
+        run("look for python3", "/usr/bin/env", f"PATH={agent_path()}", "python3", "-c",
+            "import sys; sys.exit(sys.version_info < (3, 11))")
+    except InstallError:
+        raise InstallError("the python3 on your PATH must be 3.11 or newer") from None
+
+
+def pin_paths(args: list[str]) -> list[str]:
+    """Make the report's path options absolute: launchd runs it from `/`, not from here."""
+    pinned = []
+    for index, arg in enumerate(args):
+        option, equals, value = arg.partition("=")
+        if equals and option in PATH_OPTIONS:
+            arg = f"{option}={os.path.abspath(os.path.expanduser(value))}"
+        elif index and args[index - 1] in PATH_OPTIONS:
+            arg = os.path.abspath(os.path.expanduser(arg))
+        pinned.append(arg)
+    return pinned
 
 
 def agent_plist(home: Path, app: Path, report: Path, report_args: list[str]) -> dict:
@@ -181,7 +210,7 @@ def agent_plist(home: Path, app: Path, report: Path, report_args: list[str]) -> 
         "RunAtLoad": True,
         "StartInterval": INTERVAL_SECONDS,
         "WatchPaths": [str(home / REQUEST)],
-        "StandardErrorPath": str(state / "refresh.log"),
+        "StandardErrorPath": str(state / LOG_NAME),
     }
 
 
@@ -213,8 +242,29 @@ def load_agent(plist: Path) -> None:
             time.sleep(0.5)
 
 
+def first_read(state: Path, before: float) -> None:
+    """Wait for the agent's own first run, the only test of what it can reach under launchd."""
+    log = state / LOG_NAME
+    for _ in range(FIRST_READ_SECONDS):
+        if snapshot_time(state) != before:
+            return
+        said = log.read_text(encoding="utf-8", errors="replace").strip() if log.exists() else ""
+        if KEPT in said or "Traceback" in said:
+            raise InstallError(f"installed, but the first read failed:\n{said}")
+        time.sleep(1)
+    raise InstallError(f"installed, but the first read has not finished; see {log}")
+
+
+def snapshot_time(state: Path) -> float:
+    try:
+        return (state / SNAPSHOT_NAME).stat().st_mtime
+    except OSError:
+        return 0.0
+
+
 def install(home: Path, app: Path, plist: Path, report: Path, report_args: list[str]) -> None:
     refuse_foreign(app)
+    check_python()
     state = home / STATE
     state.mkdir(parents=True, exist_ok=True, mode=0o700)
     (home / REQUEST).touch()
@@ -227,7 +277,10 @@ def install(home: Path, app: Path, plist: Path, report: Path, report_args: list[
     unload_agent()
     plist.parent.mkdir(parents=True, exist_ok=True)
     plist.write_bytes(plistlib.dumps(agent_plist(home, app, report, report_args)))
+    (state / LOG_NAME).unlink(missing_ok=True)
+    before = snapshot_time(state)
     load_agent(plist)
+    first_read(state, before)
 
 
 def uninstall(home: Path, app: Path, plist: Path) -> None:
@@ -236,8 +289,11 @@ def uninstall(home: Path, app: Path, plist: Path) -> None:
     plist.unlink(missing_ok=True)
     if app.exists():
         shutil.rmtree(app)
-    if (home / STATE).exists():
-        shutil.rmtree(home / STATE)
+    # Only the files this wrote. The directory goes too when nothing else is in it.
+    for path in (home / STATE / SNAPSHOT_NAME, home / STATE / LOG_NAME, home / REQUEST):
+        path.unlink(missing_ok=True)
+    with contextlib.suppress(OSError):
+        (home / STATE).rmdir()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -257,9 +313,7 @@ def main(argv: list[str] | None = None) -> int:
     app = home / "Applications" / f"{APP_NAME}.app"
     plist = home / "Library" / "LaunchAgents" / f"{AGENT_ID}.plist"
     report = Path(os.path.abspath(args.report))
-    # launchd runs the job from `/`, where a relative path would name something else.
-    report_args = [arg if arg.startswith("-") or not os.path.exists(arg) else os.path.abspath(arg)
-                   for arg in args.report_args]
+    report_args = pin_paths(args.report_args)
     try:
         if not on_macos():
             raise InstallError("widgets need macOS")
@@ -275,9 +329,10 @@ def main(argv: list[str] | None = None) -> int:
             args.build_only.mkdir(parents=True, exist_ok=True)
             print(build(args.build_only.resolve()))
             return 0
-        if in_version_cache(SCRIPTS / REPORT_NAME):
-            print(VERSION_CACHE_REFUSAL.format(report=SCRIPTS / REPORT_NAME), file=sys.stderr)
-            return 1
+        for script in (SCRIPTS / REPORT_NAME, report):
+            if in_version_cache(script):
+                print(VERSION_CACHE_REFUSAL.format(report=script), file=sys.stderr)
+                return 1
         if not report.is_file():
             raise InstallError(f"{report} is not a file")
         if any(arg.startswith("--q") for arg in report_args):
@@ -288,7 +343,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     print(f"Installed {app}\n"
-          "The first read is running now; after that it runs every 30 minutes.\n"
+          "The first read worked. The next ones run every 30 minutes.\n"
           "Add the widget: click the clock in the menu bar, then Edit Widgets, then Code Limit.")
     return 0
 

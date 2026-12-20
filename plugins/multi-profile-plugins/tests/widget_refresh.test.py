@@ -82,14 +82,19 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(cell["resets_at"], at(90))
 
     def test_full_starts_where_the_figure_rounds_to_100(self):
-        self.assertEqual(W.build_cell([record(99.4, 90), record(99.6, 2)])["resets_at"], at(2))
-        self.assertEqual(W.build_cell([record(99.4, 90), record(99.45, 2)])["resets_at"], at(2))
+        self.assertEqual(W.build_cell([record(99.5, 90), record(100, 2)])["resets_at"], at(90))
+        self.assertEqual(W.build_cell([record(99.4, 90), record(100, 2)])["resets_at"], at(2))
 
-    def test_a_full_window_without_a_reset_time_promises_nothing(self):
-        self.assertIsNone(W.build_cell([record(100, 2), record(100, None)])["resets_at"])
+    def test_equal_windows_give_the_later_reset(self):
+        self.assertEqual(W.build_cell([record(40, 2), record(40, 90)])["resets_at"], at(90))
 
-    def test_no_window_read_is_no_cell(self):
-        self.assertIsNone(W.build_cell([gap()]))
+    def test_a_used_up_window_without_a_reset_time_promises_nothing(self):
+        cell = W.build_cell([record(100, None, kind="inactive")])
+        self.assertEqual((cell["percent"], cell["resets_at"]), (100, None))
+
+    def test_no_window_read_is_an_unknown_figure(self):
+        self.assertEqual(W.build_cell([gap()]),
+                         {"percent": None, "resets_at": None, "uncertain": True})
 
 
 class UncertaintyTests(unittest.TestCase):
@@ -107,6 +112,16 @@ class UncertaintyTests(unittest.TestCase):
     def test_an_unread_sibling_window_makes_the_cell_uncertain_even_when_full(self):
         self.assertTrue(self.uncertain(record(40), gap()))
         self.assertTrue(self.uncertain(record(100, 2), gap()))
+
+    def test_a_fuller_window_codex_gave_no_reset_for_makes_the_cell_uncertain(self):
+        # Built by the report itself, so that the kind is the one it really gives this shape.
+        unknown = R._codex_window_row(
+            limit_id="codex", label="codex", slot="secondary", collide=False, freshness="live",
+            now=NOW, window={"usedPercent": 100, "windowDurationMins": 10080, "resetsAt": None})
+        weekly = record(unknown.percent, None, kind=unknown.kind())
+        cell = W.build_cell([record(3, 4), weekly])
+        self.assertEqual((cell["percent"], cell["uncertain"]), (3, True))
+        self.assertFalse(self.uncertain(record(3, 4), record(0, None, kind="inactive")))
 
 
 class SectionTests(unittest.TestCase):
@@ -133,12 +148,18 @@ class SectionTests(unittest.TestCase):
                          [[100, 5], [60, 7], [None, 9]])
         self.assertIsNone(got["rows"][2]["cells"][0])
 
-    def test_an_unread_limit_opens_no_column_and_shows_as_unknown(self):
-        got = section("agy", agy(".agy1", gap(family="groups[0]"), record(5, family=OTHER)),
-                      agy(".agy2", record(60, family=GEMINI), record(7, family=OTHER)))
-        self.assertEqual((got["columns"], got["more_columns"]), (["Claude/GPT", "Gemini"], 0))
-        self.assertEqual(got["rows"][0]["cells"][1],
-                         {"percent": None, "resets_at": None, "uncertain": True})
+    def test_accounts_read_in_part_keep_the_names_of_their_limits(self):
+        got = section("agy", agy(".agy1", record(50, family=GEMINI), gap(family=OTHER)),
+                      agy(".agy2", gap(family=GEMINI), record(25, family=OTHER)))
+        self.assertEqual(got["columns"], ["Gemini", "Claude/GPT"])
+        self.assertEqual([[c["percent"] for c in r["cells"]] for r in got["rows"]],
+                         [[50, None], [None, 25]])
+
+    def test_a_limit_with_no_name_opens_no_column_but_leaves_doubt(self):
+        got = section("agy", agy(".agy1", gap(family="groups[0]"), record(5, family=OTHER)))
+        self.assertEqual((got["columns"], got["more_columns"]), (["Claude/GPT"], 0))
+        self.assertEqual([(c["percent"], c["uncertain"]) for c in got["rows"][0]["cells"]],
+                         [(5, True)])
 
     def test_a_third_limit_is_counted_not_dropped_in_silence(self):
         got = section("agy", agy(".agy1", *(record(1, family=f) for f in (GEMINI, OTHER, "Third"))))
@@ -220,8 +241,10 @@ class RunTests(unittest.TestCase):
     def test_a_bad_report_keeps_the_previous_snapshot_and_says_why(self):
         self.run_script(out=self.good(33))
         before = self.snapshot.read_bytes()
-        for out in ("", "Traceback", "[]", json.dumps({"schema_version": 2, "profiles": []}),
-                    json.dumps({"schema_version": 1, "observed_at": at(0), "profiles": [{}]})):
+        fine = {"schema_version": 1, "observed_at": at(0), "profiles": []}
+        for out in ("", "Traceback", "[]", *(json.dumps({**fine, **wrong}) for wrong in (
+                {"schema_version": 2}, {"profiles": {}}, {"profiles": [{}]},
+                {"observed_at": None}, {"observed_at": "today"}))):
             done = self.run_script(out=out, code=1)
             self.assertEqual(done.returncode, 1, out)
             self.assertIn("kept the previous snapshot", done.stderr)
@@ -236,33 +259,42 @@ class RunTests(unittest.TestCase):
         self.assertIn("could not redraw", done.stderr)
         self.assertTrue(self.snapshot.exists())
 
-    def shipped(self, home):
-        """Run the real report over `home`, with no Keychain and no way out to the network."""
+    def shipped(self, home, agy="#!/bin/sh\nexit 44\n"):
+        """Run the real report over `home`. With no token to send it never opens a connection."""
         stubs = self.root / "bin"
         stubs.mkdir(exist_ok=True)
         for name in ("security", "claude", "codex", "agy"):
-            (stubs / name).write_text("#!/bin/sh\nexit 44\n")
+            (stubs / name).write_text(agy if name == "agy" else "#!/bin/sh\nexit 44\n")
             (stubs / name).chmod(0o755)
         return self.run_script(report=SCRIPTS / "report_limits.py", HOME=str(home),
                                PATH=f"{stubs}{os.pathsep}{os.environ['PATH']}")
 
     def test_the_shipped_report_reaches_the_snapshot(self):
         home = self.root / "home"
-        (home / ".claude2").mkdir(parents=True)
+        for account in (home, home / ".agy2"):
+            (account / ".gemini" / "antigravity-cli").mkdir(parents=True)
+        (home / ".claude2").mkdir()
+        (home / ".claude2" / ".claude.json").write_text("{}")
         soon = datetime.datetime.now(datetime.timezone.utc)
-        (home / ".claude2" / ".claude.json").write_text(json.dumps({"cachedUsageUtilization": {
-            "fetchedAtMs": int(soon.timestamp() * 1000) - 3_600_000,
-            "utilization": {"limits": [
-                {"kind": "weekly_all", "percent": 42, "is_active": True,
-                 "resets_at": (soon + datetime.timedelta(hours=48)).isoformat()},
-                {"kind": "weekly_scoped", "percent": 100, "is_active": False,
-                 "resets_at": None}]}}}))
-        done = self.shipped(home)
+        bucket = lambda window, left, hours: {
+            "window": window, "remaining_fraction": left,
+            "reset_time": (soon + datetime.timedelta(hours=hours)).isoformat()}
+        usage = json.dumps({"status": "SUCCESS", "num_turns": 0, "command": {
+            "name": "usage", "data": {"groups": [
+                {"name": GEMINI, "buckets": [bucket("weekly", 0, 48), bucket("5h", 0.9, 3)]},
+                {"name": OTHER, "buckets": [bucket("weekly", 0.25, 48)]}]}}})
+        done = self.shipped(home, agy="#!/bin/sh\n"
+                            'case "$1" in --version) echo 1.5.20 ;; *) cat <<\'E\'\n'
+                            f"{usage}\nE\n;; esac\n")
         self.assertEqual(done.returncode, 0, done.stderr)
         text = self.snapshot.read_text()
-        claude = next(s for s in json.loads(text)["sections"] if s["title"] == "Claude")
-        row = next(r for r in claude["rows"] if r["name"] == "claude2")
-        self.assertEqual([(c["percent"], c["uncertain"]) for c in row["cells"]], [(42, True)])
+        sections = {s["title"]: s for s in json.loads(text)["sections"]}
+        self.assertEqual(sections["agy"]["columns"], ["Gemini", "Claude/GPT"])
+        self.assertEqual([(r["name"], [(c["percent"], c["uncertain"]) for c in r["cells"]])
+                          for r in sections["agy"]["rows"]],
+                         [("agy", [(100, False), (75, False)]), ("agy2", [(100, False), (75, False)])])
+        claude = next(r for r in sections["Claude"]["rows"] if r["name"] == "claude2")
+        self.assertTrue(claude["problem"])
         self.assertNotIn(str(home), text)
 
     def test_the_shipped_report_over_an_empty_home(self):

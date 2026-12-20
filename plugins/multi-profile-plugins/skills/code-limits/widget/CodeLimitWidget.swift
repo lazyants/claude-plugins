@@ -163,7 +163,7 @@ struct AccountRow: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            Text(account.name).font(.system(size: 11, weight: .medium)).lineLimit(1).truncationMode(.middle)
+            Text(account.name).font(.system(size: 11, weight: .medium)).lineLimit(1).minimumScaleFactor(0.75).truncationMode(.middle)
                 .frame(width: nameWidth, alignment: .leading)
             if let problem = account.problem {
                 Text(problem).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
@@ -241,10 +241,36 @@ struct Column: View {
 
 struct SmallView: View {
     let snapshot: Snapshot, now: Date
+
+    /// Too narrow for columns, so an account with two limits takes two lines, each with its name.
+    func lines(_ section: Vendor, _ account: Account) -> [Account] {
+        guard !section.columns.isEmpty, account.problem == nil else { return [account] }
+        return zip(section.columns, account.cells).compactMap { column, cell in
+            cell.map { Account(name: account.name + " " + column, problem: nil, cells: [$0]) }
+        }
+    }
+
+    /// Whole accounts only: "+N more" counts accounts, and half of one would be in neither part.
+    var plan: (shown: [Account], left: Int) {
+        let groups = snapshot.sections.flatMap { section in section.rows.map { lines(section, $0) } }
+        let capacity = groups.joined().count <= 8 ? 8 : 7
+        var shown: [Account] = [], left = groups.count
+        for group in groups {
+            if shown.count + group.count > capacity { break }
+            shown += group
+            left -= 1
+        }
+        return (shown, left)
+    }
+
     var body: some View {
+        let part = plan, named = part.shown.contains { $0.name.contains(" ") }
         VStack(spacing: 0) {
             HStack { Heading(title: "Limits"); RefreshControl(observed: Store.date(snapshot.observed_at), now: now) }.frame(height: 18)
-            Column(rows: snapshot.sections.flatMap(\.rows), now: now, nameWidth: 58, height: 15, capacity: 8)
+            ForEach(Array(part.shown.enumerated()), id: \.offset) { _, row in
+                AccountRow(account: row, now: now, nameWidth: named ? 76 : 58, height: 15)
+            }
+            if part.left > 0 { More(count: part.left, height: 15) }
         }
     }
 }
@@ -257,13 +283,18 @@ struct MediumView: View {
         let others = snapshot.sections.filter { $0.title != split?.title }.flatMap(\.rows)
         let left = split == nil ? Array(others.prefix(7)) : others
         HStack(alignment: .top, spacing: 14) {
-            VStack(spacing: 0) {
-                HStack { Heading(title: "Limits"); RefreshControl(observed: Store.date(snapshot.observed_at), now: now) }.frame(height: 18)
-                Column(rows: left, now: now, nameWidth: 58, height: 17, capacity: 7)
+            if !others.isEmpty {
+                VStack(spacing: 0) {
+                    HStack { Heading(title: "Limits"); RefreshControl(observed: Store.date(snapshot.observed_at), now: now) }.frame(height: 18)
+                    Column(rows: left, now: now, nameWidth: 58, height: 17, capacity: 7)
+                }
             }
             VStack(spacing: 0) {
                 if let split {
                     Heading(title: split.title, columns: split.columns, more: split.more_columns, nameWidth: 29).frame(height: 18)
+                        .overlay(alignment: .trailing) {
+                            if others.isEmpty { RefreshControl(observed: Store.date(snapshot.observed_at), now: now) }
+                        }
                     Column(rows: split.rows, now: now, nameWidth: 29, height: 17, capacity: 7, columns: split.columns)
                 } else {
                     Color.clear.frame(height: 18)
@@ -295,10 +326,12 @@ struct LargeView: View {
             VStack(spacing: 0) {
                 ForEach(Array(part.shown.enumerated()), id: \.offset) { index, item in
                     let (section, rows) = item
-                    HStack {
-                        Heading(title: section.title, columns: section.columns, more: section.more_columns, nameWidth: 62)
-                        if index == 0 { RefreshControl(observed: Store.date(snapshot.observed_at), now: now) }
-                    }.frame(height: 20).padding(.top, index == 0 ? 0 : 4)
+                    // An overlay, so that the control does not push column names off their columns.
+                    Heading(title: section.title, columns: section.columns, more: section.more_columns, nameWidth: 62)
+                        .frame(height: 20)
+                        .overlay(alignment: .trailing) {
+                            if index == 0 { RefreshControl(observed: Store.date(snapshot.observed_at), now: now) }
+                        }.padding(.top, index == 0 ? 0 : 4)
                     ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                         AccountRow(account: row, now: now, nameWidth: 62, height: 16.5, columns: section.columns,
                                    showsReset: section.columns.isEmpty)
