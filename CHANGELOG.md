@@ -2,6 +2,22 @@
 
 All notable changes to `lazyants/claude-plugins` are documented here, with one exception: **`literary-translator` keeps its own changelog at [`plugins/literary-translator/CHANGELOG.md`](plugins/literary-translator/CHANGELOG.md)** — its releases after 1.1.0, and its Known limitations, live there, and the `[literary-translator 1.1.0]` entry below is frozen rather than continued. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning is per-plugin, not repo-wide.
 
+## [multi-profile-plugins 1.9.0] — 2026-12-20
+
+### Added
+
+- A macOS widget of the `code-limit` figures, for Notification Center or the desktop, in three
+  sizes. It reads every 30 minutes and when you press the button on it. Install it with
+  `python3 scripts/install_widget.py` from the `code-limits` skill, remove it with `--uninstall`.
+  It is compiled on your Mac with the Command Line Tools; Xcode and an Apple developer account are
+  not needed. Needs macOS 14 or newer, tested on macOS 27.
+- For each limit the widget shows the window that stops you. A used-up limit is dimmed and shows
+  when it comes back, so the accounts you can still use stand out. Figures that are old, ended or
+  not certain say so, and an account that was not read shows the report's own reason.
+- The background read runs the shipped report with `--json` through a LaunchAgent. It never sends
+  the paid quota check: the installer refuses `--quota-probe`. The widget is sandboxed and reads one
+  file, which holds account names and figures and no paths or credentials.
+
 ## [multi-profile-plugins 1.8.0] — 2026-11-29
 
 ### Added

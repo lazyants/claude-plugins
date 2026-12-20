@@ -328,7 +328,9 @@ reset", "codex reset vouchers", "claude reset vouchers" — full lists in
   each Codex home — how many each has, and the title and expiry of the one available there, since a
   voucher lapses whether or not anyone looks. It never redeems one. An install step puts the same
   report on `PATH` as `code-limit`, as a shim that runs the shipped script rather than a second copy
-  of it.
+  of it. On macOS another install step (`scripts/install_widget.py`) builds a Notification Center
+  widget of the same figures, read every 30 minutes and on a button, with no Xcode and no Apple
+  developer account.
   Independent profiles are read in parallel, with up to eight readers across all three vendors
   and stable report order; aliases of the same home are serialized.
   `--vendor claude`, `--vendor codex` or `--vendor agy` selects one service; a machine where agy
