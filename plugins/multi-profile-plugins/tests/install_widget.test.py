@@ -52,12 +52,17 @@ done
 state="$HOME/Library/Application Support/code-limit"
 case "$tool $1" in
   pluginkit*) echo "     de.lazy-ants.code-limit.widget(1.0)" ;;
-  "launchctl bootstrap") if [ -e "$STUB_LOG/bad-read" ]; then cp "$STUB_LOG/bad-read" "$state/refresh.log"
+  "launchctl bootout") rm -f "$STUB_LOG/loaded" ;;
+  "launchctl print") test -e "$STUB_LOG/loaded" || exit 113 ;;
+  "launchctl bootstrap") touch "$STUB_LOG/loaded"
+                         if [ -e "$STUB_LOG/bad-read" ]; then cp "$STUB_LOG/bad-read" "$state/refresh.log"
                          else echo '{}' > "$state/snapshot.json"; fi ;;
 esac
 exit 0
 """
 REPORT = """import json, sys
+if "--help" in sys.argv:
+    sys.exit("invalid choice: 'cladue'" if "cladue" in sys.argv else 0)
 print(json.dumps({"schema_version": 1, "observed_at": "2026-12-20T12:00:00+00:00",
                   "profiles": []}))
 open(__file__ + ".args", "w").write("\\n".join(sys.argv[1:]))
@@ -165,10 +170,16 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(list(self.home.iterdir()), [])
 
     def test_a_first_read_that_fails_is_not_called_installed(self):
-        (self.root / "bad-read").write_text(
-            f"error: invalid choice: 'cladue'\n2026 {I.KEPT}: the report printed no JSON\n")
-        err = self.refused("the first read failed", "--", "--vendor", "cladue")
-        self.assertIn("invalid choice: 'cladue'", err)
+        (self.root / "bad-read").write_text(f"2026 {I.KEPT}: the report printed no JSON\n")
+        err = self.refused("the first read failed")
+        self.assertIn("printed no JSON", err)
+
+    def test_a_wrong_report_argument_is_found_before_anything_changes(self):
+        self.installed()
+        before = self.plist.read_bytes()
+        self.refused("invalid choice: 'cladue'", "--", "--vendor", "cladue")
+        self.assertEqual(self.plist.read_bytes(), before)
+        self.assertEqual(len(self.calls("swiftc")), 2)
 
     def test_a_first_read_that_never_ends_is_not_called_installed(self):
         self.installed()  # an older snapshot is there, and it is not the answer
@@ -214,10 +225,13 @@ class InstallTests(unittest.TestCase):
         self.installed()
         (self.app / "old").write_text("x")
         before, agent_calls = self.plist.read_bytes(), self.calls("launchctl")
+        os.utime(self.home / I.REQUEST, (0, 0))
         self.fail_next("swiftc", 1)
         self.refused("compile the widget: swiftc says no")
         self.assertTrue((self.app / "old").exists())
         self.assertEqual((self.plist.read_bytes(), self.calls("launchctl")), (before, agent_calls))
+        # Touching it would make the old agent read again.
+        self.assertEqual((self.home / I.REQUEST).stat().st_mtime, 0)
 
     def test_a_failed_swap_puts_the_old_copy_back(self):
         self.installed()
@@ -260,13 +274,22 @@ class InstallTests(unittest.TestCase):
         self.fail_next("pluginkit", 99)
         self.refused("did not list the widget")
 
-    def test_the_old_agent_is_unloaded_first_and_loading_is_retried(self):
-        self.fail_next("launchctl", 3)
+    def test_the_old_agent_is_gone_before_the_app_opens_and_the_new_one_loads(self):
         self.installed()
-        verbs = [call.split()[1] for call in self.calls("launchctl")]
-        self.assertEqual(verbs, ["bootout", "bootstrap", "bootstrap", "bootstrap"])
-        order = [line.split()[0] for line in (self.root / "calls").read_text().splitlines()]
-        self.assertLess(order.index("launchctl"), order.index("open"))
+        (self.root / "calls").unlink()
+        self.fail_next("launchctl", 1)
+        self.installed()
+        steps = [line.split()[:2] for line in (self.root / "calls").read_text().splitlines()]
+        steps = [f"{tool} {verb}" if tool == "launchctl" else tool
+                 for tool, verb in steps if tool in ("launchctl", "open")]
+        self.assertEqual(steps, ["launchctl bootout", "launchctl print", "launchctl bootout",
+                                 "launchctl print", "open", "launchctl bootstrap"])
+
+    def test_an_agent_that_will_not_stop_keeps_its_files(self):
+        self.installed()
+        (self.bin / "launchctl").write_text("#!/bin/sh\nexit 0\n")
+        self.refused("did not stop the old agent", "--uninstall")
+        self.assertTrue(self.app.exists() and self.plist.exists())
 
     def test_uninstall_removes_everything_it_installed(self):
         self.installed()

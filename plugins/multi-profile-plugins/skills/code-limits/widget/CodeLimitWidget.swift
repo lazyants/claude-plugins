@@ -250,16 +250,16 @@ struct Column: View {
     }
 }
 
+/// Where there is no room for columns, an account with two limits takes two lines, each with its name.
+func lines(_ section: Vendor, _ account: Account) -> [Account] {
+    guard !section.columns.isEmpty, account.problem == nil else { return [account] }
+    return zip(section.columns, account.cells).compactMap { column, cell in
+        cell.map { Account(name: account.name + " " + column, problem: nil, cells: [$0]) }
+    }
+}
+
 struct SmallView: View {
     let snapshot: Snapshot, now: Date
-
-    /// Too narrow for columns, so an account with two limits takes two lines, each with its name.
-    func lines(_ section: Vendor, _ account: Account) -> [Account] {
-        guard !section.columns.isEmpty, account.problem == nil else { return [account] }
-        return zip(section.columns, account.cells).compactMap { column, cell in
-            cell.map { Account(name: account.name + " " + column, problem: nil, cells: [$0]) }
-        }
-    }
 
     /// Whole accounts only: "+N more" counts accounts, and half of one would be in neither part.
     var plan: (shown: [Account], left: Int) {
@@ -291,7 +291,8 @@ struct MediumView: View {
     var body: some View {
         // A vendor with named columns takes the right half; without one the accounts fill both.
         let split = snapshot.sections.last { !$0.columns.isEmpty }
-        let others = snapshot.sections.filter { $0.title != split?.title }.flatMap(\.rows)
+        let others = snapshot.sections.filter { $0.title != split?.title }
+            .flatMap { section in section.rows.flatMap { lines(section, $0) } }
         let left = split == nil ? Array(others.prefix(7)) : others
         let control = RefreshControl(snapshot: snapshot, now: now)
         HStack(alignment: .top, spacing: 14) {

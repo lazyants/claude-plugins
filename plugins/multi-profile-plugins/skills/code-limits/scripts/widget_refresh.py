@@ -109,8 +109,8 @@ def build_cell(records: list[dict]) -> dict:
     # Codex may send a used window without a reset time, and the report calls that one inactive.
     # It did not win over an open window, but it may still be what stops the account.
     doubtful = any(r["kind"] == "gap"
-                   or (r["kind"] == "inactive" and r["percent"] > window["percent"])
-                   for r in records)
+                   or (r["kind"] == "inactive" and 0 < r["percent"] >= window["percent"])
+                   for r in records if r is not window)
     resets = window["resets_at"]
     return {"percent": window["percent"], "resets_at": resets and widget_time(resets),
             "uncertain": doubtful or window["source"] not in LIVE_SOURCES}
@@ -157,6 +157,8 @@ def build_section(vendor: str, profiles: list[dict]) -> dict:
     for row, cells in zip(rows, accounts):
         row["cells"] = (list(cells.values()) if single or row["problem"]
                         else [cells.get(title) for title in columns])
+        if cells and not any(row["cells"]):
+            row.update(problem="limits do not fit", cells=[])
     return {"title": TITLES.get(vendor, vendor), "columns": columns,
             "more_columns": len(titles) - len(columns), "rows": rows}
 

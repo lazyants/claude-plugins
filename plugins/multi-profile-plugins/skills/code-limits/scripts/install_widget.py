@@ -218,8 +218,15 @@ def agent_plist(home: Path, app: Path, report: Path, report_args: list[str]) -> 
 
 
 def unload_agent() -> None:
-    """Stop a loaded agent. One that is not loaded makes launchctl fail, which is fine here."""
-    subprocess.run(["launchctl", "bootout", f"gui/{os.getuid()}/{AGENT_ID}"], capture_output=True)
+    """Stop the agent if there is one, and wait until launchd has let go of it: `bootout` returns
+    earlier than that, and a new agent of the same name is refused until then."""
+    agent = f"gui/{os.getuid()}/{AGENT_ID}"
+    for _ in range(20):
+        subprocess.run(["launchctl", "bootout", agent], capture_output=True)
+        if subprocess.run(["launchctl", "print", agent], capture_output=True).returncode != 0:
+            return
+        time.sleep(0.5)
+    raise InstallError("launchd did not stop the old agent -- run this again")
 
 
 def register(app: Path) -> None:
@@ -232,17 +239,6 @@ def register(app: Path) -> None:
         if WIDGET_ID in listed.stdout:
             return
     raise InstallError("macOS did not list the widget -- run this again")
-
-
-def load_agent(plist: Path) -> None:
-    """`bootout` returns before launchd has finished, and `bootstrap` fails until it has."""
-    for attempt in range(10):
-        try:
-            return run("start the agent", "launchctl", "bootstrap", f"gui/{os.getuid()}", plist)
-        except InstallError:
-            if attempt == 9:
-                raise
-            time.sleep(0.5)
 
 
 def first_read(state: Path, before: float) -> None:
@@ -268,22 +264,24 @@ def snapshot_time(state: Path) -> float:
 def install(home: Path, app: Path, plist: Path, report: Path, report_args: list[str]) -> None:
     refuse_foreign(app)
     check_python()
+    # argparse reads --help last, so this fails on a wrong argument and otherwise does nothing.
+    run("check the report's arguments", sys.executable, report, *report_args, "--help")
     state = home / STATE
     state.mkdir(parents=True, exist_ok=True, mode=0o700)
-    (home / REQUEST).touch()
     app.parent.mkdir(exist_ok=True)
     # Not in ~/Applications: macOS lists apps it sees there, and would list the unfinished one.
     with tempfile.TemporaryDirectory(dir=state, prefix="build-") as scratch:
         swap_in(build(Path(scratch)), app)
-    # Before the app opens: opening it asks for a read, and the old agent would start one.
+    # Before the request file is touched, here or by the app: the old agent would start a read.
     unload_agent()
+    (home / REQUEST).touch()
     register(app)
 
     plist.parent.mkdir(parents=True, exist_ok=True)
     plist.write_bytes(plistlib.dumps(agent_plist(home, app, report, report_args)))
     (state / LOG_NAME).unlink(missing_ok=True)
     before = snapshot_time(state)
-    load_agent(plist)
+    run("start the agent", "launchctl", "bootstrap", f"gui/{os.getuid()}", plist)
     first_read(state, before)
 
 

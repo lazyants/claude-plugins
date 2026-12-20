@@ -121,7 +121,9 @@ class UncertaintyTests(unittest.TestCase):
         weekly = record(unknown.percent, None, kind=unknown.kind())
         cell = W.build_cell([record(3, 4), weekly])
         self.assertEqual((cell["percent"], cell["uncertain"]), (3, True))
-        self.assertFalse(self.uncertain(record(3, 4), record(0, None, kind="inactive")))
+        self.assertTrue(self.uncertain(record(100, 2), weekly))
+        self.assertFalse(self.uncertain(record(0, 4), record(0, None, kind="inactive")))
+        self.assertFalse(self.uncertain(weekly))
 
 
 class SectionTests(unittest.TestCase):
@@ -171,6 +173,13 @@ class SectionTests(unittest.TestCase):
         got = section("agy", agy(".agy1", *(record(1, family=f) for f in (GEMINI, OTHER, "Third"))))
         self.assertEqual((len(got["columns"]), got["more_columns"]), (2, 1))
         self.assertEqual(len(got["rows"][0]["cells"]), 2)
+
+    def test_an_account_whose_limits_have_no_column_says_so(self):
+        got = section("codex", profile("codex", "/x/.codex", record(1, family="codex(primary)"),
+                                       record(2, family="codex(secondary)")),
+                      profile("codex", "/x/.codex2", record(90, family="codex")))
+        self.assertEqual((got["rows"][1]["problem"], got["rows"][1]["cells"]),
+                         ("limits do not fit", []))
 
     def test_an_account_that_was_not_read_says_why(self):
         got = section("claude", profile("claude", "/Users/x/.claude", diagnostic="rate-limited"),
