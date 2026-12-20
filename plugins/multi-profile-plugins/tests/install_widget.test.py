@@ -147,12 +147,14 @@ class InstallTests(unittest.TestCase):
         for tool in ("claude", "codex"):
             (other / tool).write_text("#!/bin/sh\n")
             (other / tool).chmod(0o755)
-        with patch.dict(os.environ, {"PATH": f"{other}{os.pathsep}{self.bin}{os.pathsep}/nowhere"}):
+        with patch.dict(os.environ, {"PATH": f"{other}/{os.pathsep}{self.bin}{os.pathsep}/nowhere"}):
             path = I.agent_path().split(os.pathsep)
         self.assertEqual(path, [str(other), str(self.bin), *I.SYSTEM_PATH])
 
     def test_an_old_python_is_refused_before_anything_is_written(self):
-        (self.bin / "python3").write_text("#!/bin/sh\nexit 1\n")
+        (self.bin / "python3").write_text(
+            f'#!/bin/sh\nexec "{sys.executable}" -c '
+            '"import sys; sys.version_info = (3, 10, 14); exec(sys.argv[1])" "$2"\n')
         code, _, err = self.run_installer()
         self.assertEqual(code, 1)
         self.assertIn("3.11 or newer", err)
@@ -167,15 +169,17 @@ class InstallTests(unittest.TestCase):
         self.assertIn("invalid choice: 'cladue'", err)
 
     def test_a_first_read_that_never_ends_is_not_called_installed(self):
+        self.installed()  # an older snapshot is there, and it is not the answer
         (self.root / "bad-read").write_text("some tool's harmless chatter\n")
         code, _, err = self.run_installer()
         self.assertEqual(code, 1)
         self.assertIn("has not finished", err)
 
     def test_the_paid_quota_check_is_refused_in_every_spelling(self):
-        for option in ("--quota-probe", "--quota-p", "--quota-model=x"):
-            code, _, err = self.run_installer("--", option)
-            self.assertEqual(code, 1, option)
+        for options in (["--quota-probe"], ["--quota-p"], ["--quota-model=x"],
+                        ["--codex-home", "--quota-probe"]):
+            code, _, err = self.run_installer("--", *options)
+            self.assertEqual(code, 1, options)
             self.assertIn("paid quota check", err)
         self.assertFalse(self.app.exists() or self.plist.exists())
 
@@ -282,6 +286,7 @@ class InstallTests(unittest.TestCase):
         self.state.mkdir(parents=True)
         (self.state / "notes.txt").write_text("mine")
         self.installed()
+        (self.state / "refresh.log").write_text("x")
         self.assertEqual(self.run_installer("--uninstall")[0], 0)
         self.assertEqual([p.name for p in self.state.iterdir()], ["notes.txt"])
 
@@ -302,7 +307,9 @@ class InstallTests(unittest.TestCase):
         with patch.object(I, "SCRIPTS", cache):
             installer = self.run_installer()
         report = self.run_installer("--report", str(cache / "report_limits.py"))
-        for code, _, err in (installer, report):
+        (self.root / "link.py").symlink_to(cache / "report_limits.py")
+        link = self.run_installer("--report", str(self.root / "link.py"))
+        for code, _, err in (installer, report, link):
             self.assertEqual(code, 1)
             self.assertIn("version-scoped plugin cache", err)
         self.assertFalse(self.app.exists())

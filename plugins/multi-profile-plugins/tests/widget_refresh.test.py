@@ -132,10 +132,11 @@ class SectionTests(unittest.TestCase):
         self.assertEqual([(r["name"], r["cells"][0]["percent"]) for r in got["rows"]],
                          [("claude", 2), ("claude2", 84)])
 
-    def test_model_scoped_claude_limits_are_left_out_in_both_shapes(self):
+    def test_records_the_reports_table_has_no_row_for_are_left_out(self):
         got = section("claude", profile(
             "claude", "/Users/x/.claude", record(20),
-            record(100, family="weekly_scoped"), record(100, family="seven_day_opus (flat)")))
+            record(100, family="weekly_scoped"), record(100, family="seven_day_opus (flat)"),
+            gap(family="credits")))
         self.assertEqual(got["columns"], [])
         self.assertEqual([c["percent"] for c in got["rows"][0]["cells"]], [20])
 
@@ -160,6 +161,11 @@ class SectionTests(unittest.TestCase):
         self.assertEqual((got["columns"], got["more_columns"]), (["Claude/GPT"], 0))
         self.assertEqual([(c["percent"], c["uncertain"]) for c in got["rows"][0]["cells"]],
                          [(5, True)])
+
+    def test_a_limit_may_have_brackets_in_its_name(self):
+        got = section("agy", agy(".agy1", record(5, family="Gemini [Pro]")))
+        self.assertEqual((got["columns"], got["rows"][0]["cells"][0]["uncertain"]),
+                         (["Gemini [Pro]"], False))
 
     def test_a_third_limit_is_counted_not_dropped_in_silence(self):
         got = section("agy", agy(".agy1", *(record(1, family=f) for f in (GEMINI, OTHER, "Third"))))
@@ -233,6 +239,14 @@ class RunTests(unittest.TestCase):
                          "codex")
         self.assertEqual((self.root / "args").read_text().split("\n"),
                          ["--json", "--exclude-profile", "/x"])
+
+    def test_times_are_written_in_the_one_format_the_widget_parses(self):
+        zone = datetime.timezone(datetime.timedelta(hours=1))
+        when = datetime.datetime(2026, 12, 20, 13, 0, 5, 123456, tzinfo=zone).isoformat()
+        got = W.build_snapshot({"observed_at": when, "profiles": [profile(
+            "codex", "/x/.codex", {**record(1), "resets_at": when})]})
+        self.assertEqual((got["observed_at"], got["sections"][0]["rows"][0]["cells"][0]["resets_at"]),
+                         ("2026-12-20T12:00:05+00:00",) * 2)
 
     def test_the_widget_is_redrawn_after_the_snapshot_is_written(self):
         self.run_script(out=self.good())

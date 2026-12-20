@@ -31,12 +31,7 @@ enum Store {
         try? FileManager.default.attributesOfItem(atPath: snapshot)[.modificationDate] as? Date
     }
 
-    /// Python writes microseconds only when there are some, and the parser takes one shape.
-    static func date(_ text: String?) -> Date? {
-        guard let text else { return nil }
-        return ISO8601DateFormatter().date(
-            from: text.replacingOccurrences(of: #"\.\d+"#, with: "", options: .regularExpression))
-    }
+    static func date(_ text: String?) -> Date? { text.flatMap(ISO8601DateFormatter().date) }
 }
 
 // MARK: - Refresh button
@@ -181,28 +176,40 @@ struct AccountRow: View {
 struct Heading: View {
     let title: String
     var columns: [String] = [], more = 0, nameWidth: CGFloat = 0
+    /// Puts the refresh control at the end, over the last column: beside the columns it would push
+    /// their names away from the figures below.
+    var control: RefreshControl?
     var body: some View {
         HStack(spacing: 6) {
             Text(title + (more > 0 ? " +\(more)" : "")).fixedSize()
                 .frame(width: columns.isEmpty ? nil : nameWidth, alignment: .leading)
             ForEach(columns, id: \.self) {
-                Text($0).lineLimit(1).minimumScaleFactor(0.7).frame(maxWidth: .infinity, alignment: .leading)
+                Text($0).lineLimit(1).minimumScaleFactor(0.7)
+                    .padding(.trailing, control != nil && $0 == columns.last ? 72 : 0)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
             if columns.isEmpty { Spacer(minLength: 0) }
         }.font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
+            .frame(maxHeight: .infinity).overlay(alignment: .trailing) { control }
     }
 }
 
 struct RefreshControl: View {
     let observed: Date?, now: Date
+
+    /// Without AM or PM: it is shown only while the read is about an hour old.
+    func clock(_ date: Date) -> String {
+        date.formatted(.dateTime.hour(.defaultDigits(amPM: .omitted)).minute())
+    }
+
     var body: some View {
         HStack(spacing: 4) {
             if let observed {
                 let old = now.timeIntervalSince(observed) > 65 * 60
                 if old { Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 9)).foregroundStyle(Tone.warning) }
-                Text(old ? remaining(observed, now) + " ago" : observed.formatted(.dateTime.hour().minute()))
+                Text(old ? remaining(observed, now).prefix { $0 != " " } + " ago" : clock(observed))
                     .font(.system(size: 10).monospacedDigit()).foregroundStyle(.secondary).fixedSize()
-                    .accessibilityLabel(old ? "Old data, read \(remaining(observed, now)) ago" : "Read at \(observed.formatted(.dateTime.hour().minute()))")
+                    .accessibilityLabel(old ? "Old data, read \(remaining(observed, now)) ago" : "Read at \(clock(observed))")
             }
             Button(intent: RefreshIntent()) {
                 Image(systemName: "arrow.clockwise").font(.system(size: 10, weight: .bold)).frame(width: 20, height: 18)
@@ -266,7 +273,7 @@ struct SmallView: View {
     var body: some View {
         let part = plan, named = part.shown.contains { $0.name.contains(" ") }
         VStack(spacing: 0) {
-            HStack { Heading(title: "Limits"); RefreshControl(observed: Store.date(snapshot.observed_at), now: now) }.frame(height: 18)
+            Heading(title: "Limits", control: RefreshControl(observed: Store.date(snapshot.observed_at), now: now)).frame(height: 18)
             ForEach(Array(part.shown.enumerated()), id: \.offset) { _, row in
                 AccountRow(account: row, now: now, nameWidth: named ? 76 : 58, height: 15)
             }
@@ -282,19 +289,18 @@ struct MediumView: View {
         let split = snapshot.sections.last { !$0.columns.isEmpty }
         let others = snapshot.sections.filter { $0.title != split?.title }.flatMap(\.rows)
         let left = split == nil ? Array(others.prefix(7)) : others
+        let control = RefreshControl(observed: Store.date(snapshot.observed_at), now: now)
         HStack(alignment: .top, spacing: 14) {
             if !others.isEmpty {
                 VStack(spacing: 0) {
-                    HStack { Heading(title: "Limits"); RefreshControl(observed: Store.date(snapshot.observed_at), now: now) }.frame(height: 18)
+                    Heading(title: "Limits", control: control).frame(height: 18)
                     Column(rows: left, now: now, nameWidth: 58, height: 17, capacity: 7)
                 }
             }
             VStack(spacing: 0) {
                 if let split {
-                    Heading(title: split.title, columns: split.columns, more: split.more_columns, nameWidth: 29).frame(height: 18)
-                        .overlay(alignment: .trailing) {
-                            if others.isEmpty { RefreshControl(observed: Store.date(snapshot.observed_at), now: now) }
-                        }
+                    Heading(title: split.title, columns: split.columns, more: split.more_columns, nameWidth: 29,
+                            control: others.isEmpty ? control : nil).frame(height: 18)
                     Column(rows: split.rows, now: now, nameWidth: 29, height: 17, capacity: 7, columns: split.columns)
                 } else {
                     Color.clear.frame(height: 18)
@@ -323,15 +329,13 @@ struct LargeView: View {
     var body: some View {
         GeometryReader { space in
             let part = plan(space.size.height)
+            let control = RefreshControl(observed: Store.date(snapshot.observed_at), now: now)
             VStack(spacing: 0) {
                 ForEach(Array(part.shown.enumerated()), id: \.offset) { index, item in
                     let (section, rows) = item
-                    // An overlay, so that the control does not push column names off their columns.
-                    Heading(title: section.title, columns: section.columns, more: section.more_columns, nameWidth: 62)
-                        .frame(height: 20)
-                        .overlay(alignment: .trailing) {
-                            if index == 0 { RefreshControl(observed: Store.date(snapshot.observed_at), now: now) }
-                        }.padding(.top, index == 0 ? 0 : 4)
+                    Heading(title: section.title, columns: section.columns, more: section.more_columns, nameWidth: 62,
+                            control: index == 0 ? control : nil)
+                        .frame(height: 20).padding(.top, index == 0 ? 0 : 4)
                     ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                         AccountRow(account: row, now: now, nameWidth: 62, height: 16.5, columns: section.columns,
                                    showsReset: section.columns.isEmpty)

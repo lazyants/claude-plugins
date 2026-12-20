@@ -531,5 +531,6 @@ hand, that is:
 ```
 launchctl bootout gui/$(id -u)/de.lazy-ants.code-limit.refresh
 rm ~/Library/LaunchAgents/de.lazy-ants.code-limit.refresh.plist
-rm -r ~/Applications/Code\ Limit.app ~/Library/Application\ Support/code-limit
+rm -r ~/Applications/Code\ Limit.app
+cd ~/Library/Application\ Support/code-limit && rm snapshot.json refresh-request refresh.log
 ```

@@ -35,9 +35,11 @@ KEPT = "kept the previous snapshot"  # install_widget.py looks for it in the log
 TITLES = {"claude": "Claude", "codex": "Codex", "agy": "agy"}
 # Everything else `source` can say is the age of an on-disk cache.
 LIVE_SOURCES = ("api", "live", "headers")
-# Limits on one Claude model, in the two shapes Claude Code emits. The report's own table leaves
-# them out and its JSON keeps them.
-MODEL_SCOPED = ("weekly_scoped", "seven_day_")
+# Records that are no row of the report's own table, by how their family starts: limits on one Claude
+# model, in the two shapes Claude Code emits, and a credit balance that could not be read.
+NOT_SHOWN = ("weekly_scoped", "seven_day_", "credits")
+# What the report calls a record too malformed to say which limit it is: its place in the payload.
+UNNAMED = re.compile(r"\w+\[\d+\]")
 # Which reading describes the account NOW, best first. A window that already ended keeps its last
 # percentage, so it must never outrank one that is open.
 KINDS = ("current", "stale", "inactive")
@@ -69,6 +71,12 @@ def column_title(family: str) -> str:
     """`Claude and GPT models` -> `Claude/GPT`: the widget has room for about ten characters."""
     title = re.sub(r" (\(flat\)|models)$", "", family, flags=re.IGNORECASE)
     return title.replace(" and ", "/")
+
+
+def widget_time(value: str) -> str:
+    """The one timestamp format the widget parses: whole seconds and a UTC offset."""
+    moment = datetime.datetime.fromisoformat(value)
+    return moment.astimezone(datetime.timezone.utc).isoformat(timespec="seconds")
 
 
 def _resets(record: dict) -> datetime.datetime:
@@ -103,21 +111,22 @@ def build_cell(records: list[dict]) -> dict:
     doubtful = any(r["kind"] == "gap"
                    or (r["kind"] == "inactive" and r["percent"] > window["percent"])
                    for r in records)
-    return {"percent": window["percent"], "resets_at": window["resets_at"],
+    resets = window["resets_at"]
+    return {"percent": window["percent"], "resets_at": resets and widget_time(resets),
             "uncertain": doubtful or window["source"] not in LIVE_SOURCES}
 
 
 def account_limits(profile: dict) -> dict[str, dict]:
     """An account's cells by limit name.
 
-    A record too malformed to say which limit it is gets its place in the payload as a name, like
-    `groups[0]`. That is no column, but the account is not fully read, so its other cells say so.
+    An unnamed record is no column, but the account is not fully read, so its other cells say so.
     """
     families: dict[str, list[dict]] = {}
     for record in profile["records"]:
-        if not record["family"].startswith(MODEL_SCOPED):
+        if not record["family"].startswith(NOT_SHOWN):
             families.setdefault(column_title(record["family"]), []).append(record)
-    cells = {title: build_cell(records) for title, records in families.items() if "[" not in title}
+    cells = {title: build_cell(records) for title, records in families.items()
+             if not UNNAMED.fullmatch(title)}
     if len(cells) < len(families):
         for cell in cells.values():
             cell["uncertain"] = True
@@ -157,7 +166,7 @@ def build_snapshot(report: dict) -> dict:
     vendors: dict[str, list[dict]] = {}
     for profile in report["profiles"]:
         vendors.setdefault(profile["vendor"], []).append(profile)
-    return {"schema_version": SNAPSHOT_SCHEMA, "observed_at": report["observed_at"],
+    return {"schema_version": SNAPSHOT_SCHEMA, "observed_at": widget_time(report["observed_at"]),
             "sections": [build_section(vendor, profiles)
                          for vendor, profiles in vendors.items()]}
 
@@ -177,7 +186,6 @@ def read_report(script: str, extra: list[str]) -> dict:
     if not (isinstance(report, dict) and report.get("schema_version") == REPORT_SCHEMA
             and isinstance(report.get("profiles"), list)):
         raise Unreadable("the report's JSON is not the version this script reads")
-    datetime.datetime.fromisoformat(report["observed_at"])  # the widget cannot show it undated
     return report
 
 

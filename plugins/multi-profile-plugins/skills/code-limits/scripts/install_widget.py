@@ -169,8 +169,10 @@ def swap_in(built: Path, app: Path) -> None:
 
 def agent_path() -> str:
     """The user's own PATH, in its order, cut down to the directories the tools come from."""
-    used = {os.path.dirname(place) for place in map(shutil.which, TOOLS) if place}
-    mine = [entry for entry in os.environ.get("PATH", "").split(os.pathsep) if entry in used]
+    used = {os.path.dirname(os.path.abspath(place))
+            for place in map(shutil.which, TOOLS) if place}
+    entries = map(os.path.abspath, os.environ.get("PATH", "").split(os.pathsep))
+    mine = [entry for entry in entries if entry in used]
     return os.pathsep.join(dict.fromkeys([*mine, *SYSTEM_PATH]))
 
 
@@ -249,7 +251,7 @@ def first_read(state: Path, before: float) -> None:
         if snapshot_time(state) != before:
             return
         said = log.read_text(encoding="utf-8", errors="replace").strip() if log.exists() else ""
-        if KEPT in said or "Traceback" in said:
+        if KEPT in said:
             raise InstallError(f"installed, but the first read failed:\n{said}")
         time.sleep(1)
     raise InstallError(f"installed, but the first read has not finished; see {log}")
@@ -313,7 +315,6 @@ def main(argv: list[str] | None = None) -> int:
     app = home / "Applications" / f"{APP_NAME}.app"
     plist = home / "Library" / "LaunchAgents" / f"{AGENT_ID}.plist"
     report = Path(os.path.abspath(args.report))
-    report_args = pin_paths(args.report_args)
     try:
         if not on_macos():
             raise InstallError("widgets need macOS")
@@ -329,16 +330,16 @@ def main(argv: list[str] | None = None) -> int:
             args.build_only.mkdir(parents=True, exist_ok=True)
             print(build(args.build_only.resolve()))
             return 0
-        for script in (SCRIPTS / REPORT_NAME, report):
+        for script in (SCRIPTS / REPORT_NAME, report.resolve()):
             if in_version_cache(script):
                 print(VERSION_CACHE_REFUSAL.format(report=script), file=sys.stderr)
                 return 1
         if not report.is_file():
             raise InstallError(f"{report} is not a file")
-        if any(arg.startswith("--q") for arg in report_args):
+        if any(arg.startswith("--q") for arg in args.report_args):
             raise InstallError("the widget never sends the paid quota check -- drop the --quota "
                                "option")
-        install(home, app, plist, report, report_args)
+        install(home, app, plist, report, pin_paths(args.report_args))
     except (InstallError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
