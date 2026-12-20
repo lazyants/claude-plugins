@@ -3772,6 +3772,11 @@ for label, bucket in (
     ("reset omitted after use", {"window": "5h", "remaining_fraction": 0.5}),
     ("null reset on an unused window", agy_bucket("5h", 1, None)),
     ("invalid reset on an unused window", agy_bucket("5h", 1, "invalid")),
+    ("null reset on a switched-off window", dict(agy_bucket("5h", 0.5, None), disabled=True)),
+    ("invalid reset on a switched-off window",
+     dict(agy_bucket("5h", 0.5, "invalid"), disabled=True)),
+    ("a disabled mark that is not a boolean",
+     {"window": "5h", "remaining_fraction": 1, "disabled": "true"}),
 ):
     done = agy_run("88b", reply=agy_reply(groups=[{"name": "Gemini Models", "buckets": [bucket]}]))
     check(f"88 agy: {label} stays malformed",
@@ -3897,7 +3902,7 @@ if failures:
 # The count this revision actually runs, not a floor left behind by an older one. A stale floor
 # lets every check a revision ADDED disappear while the suite still prints PASS -- 53 of them, at
 # the point this was noticed. Raise it with the suite.
-MIN_CHECKS = 1111
+MIN_CHECKS = 1138
 if checks < MIN_CHECKS:
     print(f"FAIL: only {checks} checks ran, expected at least {MIN_CHECKS}")
     sys.exit(1)

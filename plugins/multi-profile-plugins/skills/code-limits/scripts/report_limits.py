@@ -1707,12 +1707,12 @@ def _agy_bucket_row(name: str, bucket, *, family: str, window: str, freshness: s
     _text(bucket.get("window"), 16)
     # agy reports what is LEFT; every other row on the page reports what is USED.
     percent = (1.0 - _num(bucket.get("remaining_fraction"), 0.0, 1.0)) * 100.0
-    if bucket.get("disabled") is True:
+    resets = _from_iso(bucket["reset_time"]) if "reset_time" in bucket else None
+    if _flag(bucket.get("disabled", False)):
         # agy switches the 5h window off while the weekly allowance is used up. The bucket keeps
         # its last fraction and has no reset time (agy 1.6.1).
         return Record(name, NO_CURRENT, percent=percent, freshness=freshness,
                       note="agy says this limit does not apply now", family=family, window=window)
-    resets = _from_iso(bucket["reset_time"]) if "reset_time" in bucket else None
     if resets is None or resets.timestamp() <= 0:
         # Agy omits the reset or sends the epoch for a window with no usage yet.
         if percent > 0:
