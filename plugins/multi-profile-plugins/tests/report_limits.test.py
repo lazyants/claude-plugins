@@ -493,6 +493,7 @@ def run(args, root: Any = None, stub_mode="ok", stub_result=None, timeout=90,
         https_body: Any = None):
     env = dict(os.environ)
     env.pop("HTTPS_PROXY", None)
+    env.pop("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", None)   # set inside a second account's agy session
     # Confine discovery. Without this, a case that passes no explicit candidate falls back to the
     # real home directory, reads the operator's own profiles, and spawns the real app-server
     # against their live Codex homes -- a suite that measures the machine instead of the fixture.
