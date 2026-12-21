@@ -388,6 +388,9 @@ time.sleep(30)
                 finally:
                     child.kill()
                     child.communicate(timeout=5)
+                    if started.exists():
+                        with contextlib.suppress(ProcessLookupError):
+                            os.kill(int(started.read_text()), signal.SIGKILL)
 
     @unittest.skipUnless(os.name == "posix", "POSIX SIGINT integration fixture")
     def test_interrupt_stops_the_refresh_session(self):

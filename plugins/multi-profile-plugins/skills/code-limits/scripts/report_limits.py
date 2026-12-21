@@ -212,14 +212,15 @@ class _ReadCancellation:
         close()
         raise _ReadCancelled()
 
-    def unregister(self, resource) -> None:
+    def unregister(self, resource):
         with self.guard:
-            self.closers.pop(resource, None)
+            return self.closers.pop(resource, None)
 
     def cancel(self) -> None:
         with self.guard:
             self.stopped.set()
             closers = list(self.closers.values())
+            self.closers.clear()
         for close in closers:
             try:
                 close()
@@ -990,9 +991,11 @@ def _stop_claude(child, terminal) -> None:
     # Let the CLI finish saving its login and clean up its own hooks before escalating.
     cancellation = getattr(_reader_context, "cancellation", None)
     try:
-        # A cancelled run has already asked it to stop. A second SIGTERM could cut that short.
-        if cancellation is None or not cancellation.stopped.is_set():
-            child.terminate()
+        # Whoever takes the registered callback sends the only SIGTERM: a second one could cut
+        # short the shutdown the first one started.
+        terminate = child.terminate if cancellation is None else cancellation.unregister(child)
+        if terminate is not None:
+            terminate()
         deadline = time.monotonic() + REFRESH_GRACE
         while child.poll() is None:
             remaining = deadline - time.monotonic()
