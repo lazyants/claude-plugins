@@ -2,6 +2,23 @@
 
 All notable changes to `lazyants/claude-plugins` are documented here, with one exception: **`literary-translator` keeps its own changelog at [`plugins/literary-translator/CHANGELOG.md`](plugins/literary-translator/CHANGELOG.md)** — its releases after 1.1.0, and its Known limitations, live there, and the `[literary-translator 1.1.0]` entry below is frozen rather than continued. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning is per-plugin, not repo-wide.
 
+## [multi-profile-plugins 1.10.0] — 2026-12-21
+
+### Added
+
+- `code-limit --exclude-profile PATH` skips a discovered profile. Repeat it for more than one.
+- A launcher can let `code-limit` renew an expired Claude Code login. It is off by default. Set
+  `CODE_LIMITS_CLAUDE_REFRESH_DIR` and `CODE_LIMITS_CLAUDE_REFRESH_PROFILES`; the report then opens
+  Claude Code once for a listed profile, sends it no input and closes it. That session runs the
+  profile's normal startup hooks and plugins, so list only profiles you trust.
+- A Codex home whose login was revoked reads `codex-token-revoked`, with the command that fixes it.
+
+### Changed
+
+- Every figure is read live. When Claude Code cannot be read, `code-limit` no longer shows old
+  figures from its on-disk cache: the account is listed as not checked and the command exits 1.
+  `--live` is still accepted and changes nothing.
+
 ## [multi-profile-plugins 1.9.2] — 2026-12-20
 
 ### Fixed

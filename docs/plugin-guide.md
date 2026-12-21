@@ -319,9 +319,8 @@ reset", "codex reset vouchers", "claude reset vouchers" — full lists in
 - **The usage-limit skill** (`skills/code-limits/`) — one report covering every Claude Code profile,
   every Codex home and every Antigravity CLI (`agy`) account (`agy`, `agy2`, …), as a single table -- one row per account, its five-hour and weekly figures side by
   side, ordered by account name so a profile's rows sit together and stay put between runs -- in
-  colour when it is looking at a terminal. Claude Code is read live by default, falling back to its
-  on-disk usage cache only when the live read comes back empty (`--live` makes the same call and
-  never falls back); Codex is read live over `codex app-server`'s `account/rateLimits/read` JSON-RPC
+  colour when it is looking at a terminal. Every figure is read live. Claude Code's on-disk usage
+  cache is never used, and a launcher can let trusted profiles renew an expired login; Codex is read live over `codex app-server`'s `account/rateLimits/read` JSON-RPC
   call; agy is read from its own `agy -p /usage --output-format json` answer, which starts no model
   turn (the report refuses agy versions before 1.1.11, where it would). It opens with the "usage
   limit reset" vouchers of each Claude Code profile read live and

@@ -328,8 +328,10 @@ with stable_case() as (root, source, bin_dir):
     # 4 -- exit status passes through, across three distinct codes.
     profile = make_claude_profile(root, "profile-a")
     home = make_codex_home(root, "codex-a")
+    codex_only = ["--vendor", "codex", "--codex-home", str(home)]
+    mixed = ["--claude-profile", str(profile), "--codex-home", str(home)]
     for label, args, want_rc in (
-        ("0", ["--claude-profile", str(profile), "--codex-home", str(home)], 0),
+        ("0", codex_only, 0),
         ("1", [], 1),
         ("2", ["--nonesuch"], 2),
     ):
@@ -346,16 +348,13 @@ with stable_case() as (root, source, bin_dir):
     picked = run_command(shim, ["--claude-profile", str(profile)], sandbox_env(root), cwd="/")
     check("5 --claude-profile selects that profile", "profile-a" in picked.stdout,
           picked.stdout[:600])
-    env_codex = sandbox_env(root)
-    clean = run_command(shim, ["--claude-profile", str(profile), "--codex-home", str(home)],
-                        env_codex, cwd="/")
-    check("5 --codex-home reaches the stub app-server and the run is clean",
-          clean.returncode == 0, f"rc={clean.returncode}\n{clean.stdout}{clean.stderr}")
-    live = run_command(shim, ["--live", "--claude-profile", str(profile)], sandbox_env(root),
-                       cwd="/")
-    check("5 --live takes the token path rather than tripping the parser",
-          live.returncode == 1 and "usage:" not in live.stderr,
-          f"rc={live.returncode}\n{live.stderr[:300]}")
+    for flags in ([], ["--live"]):
+        result = run_command(shim, flags + mixed, sandbox_env(root), cwd="/")
+        check(f"5 {flags} reports the live Codex result beside the failed Claude login",
+              result.returncode == 1 and "54%" in result.stdout and "codex-a" in result.stdout
+              and "Claude Code profile-a: NOT checked -- keychain-denied" in result.stdout,
+              result.stdout + result.stderr)
+        check(f"5 {flags} cannot substitute the profile's cached value", "42%" not in result.stdout)
 
     # 6 -- an unknown flag.
     bad = run_command(shim, ["--nonesuch"], sandbox_env(root), cwd="/")
@@ -376,8 +375,7 @@ with stable_case() as (root, source, bin_dir):
     # 15 -- the reset-voucher contract, through the installed command.
     zero_env = sandbox_env(root)
     zero_env["STUB_RESULT"] = json.dumps(codex_result({"availableCount": 0, "credits": []}))
-    zero = run_command(shim, ["--claude-profile", str(profile), "--codex-home", str(home)],
-                       zero_env, cwd="/")
+    zero = run_command(shim, codex_only, zero_env, cwd="/")
     check("15 availableCount 0 renders as exactly 0, not as an absence",
           voucher_field(zero.stdout) == "0", zero.stdout)
     check("15 and never as the word none", "none" not in zero.stdout, zero.stdout)
@@ -385,8 +383,7 @@ with stable_case() as (root, source, bin_dir):
           f"rc={zero.returncode}\n{zero.stdout}")
     gone_env = sandbox_env(root)
     gone_env["STUB_RESULT"] = json.dumps(codex_result("omitted"))
-    gone = run_command(shim, ["--claude-profile", str(profile), "--codex-home", str(home)],
-                       gone_env, cwd="/")
+    gone = run_command(shim, codex_only, gone_env, cwd="/")
     check("15 an omitted field renders as exactly `not reported`",
           voucher_field(gone.stdout) == "not reported", gone.stdout)
     check("15 an omitted field is still a clean run", gone.returncode == 0,

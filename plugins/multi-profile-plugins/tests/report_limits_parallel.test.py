@@ -14,7 +14,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 SCRIPT = Path(__file__).resolve().parent.parent / "skills/code-limits/scripts/report_limits.py"
 SPEC = importlib.util.spec_from_file_location("report_limits_parallel", SCRIPT)
@@ -73,11 +73,13 @@ R._claude_user_agent = lambda: ""
 R.HTTPSConnection = Connection
 # This harness runs under the real HOME; the operator's own agy account is not a fixture.
 R._agy_candidates = lambda _home: []
-if kind in ("codex", "keychain"):
-    producer = R._codex_records if kind == "codex" else R._claude_live
-else:
+if kind == "refresh":
+    def expired(*_args, **_kwargs):
+        raise R.Malformed("token-expired")
+    R._claude_token = expired
+    R._refresh_targets = lambda _home: {p: root for p in paths}
+elif kind not in ("codex", "keychain"):
     R._claude_token = lambda _path: "DUMMY-SECRET-MUST-NOT-APPEAR"
-    producer = R._claude_live
 aliases = sys.argv[4] == "aliases"
 paths = [root / ("same-home" if aliases and i < 8 else str(i)) for i in range(12)]
 def discover(_root, prefix, *_args, **_kwargs):
@@ -107,6 +109,9 @@ def record(path):
 
 class ParallelReportTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.dict(os.environ))
+        for name in ("CODE_LIMITS_CLAUDE_REFRESH_DIR", "CODE_LIMITS_CLAUDE_REFRESH_PROFILES"):
+            os.environ.pop(name, None)
         self.agent = self.enterContext(patch.object(R, "_claude_user_agent", return_value="test"))
         self.enterContext(patch.object(R, "HTTPSConnection", side_effect=AssertionError("live HTTP")))
         self.enterContext(patch.object(R.subprocess, "Popen", side_effect=AssertionError("live CLI")))
@@ -202,7 +207,7 @@ class ParallelReportTests(unittest.TestCase):
         self.assertCountEqual(seen, paths)
         self.assertEqual([rows[0].name for _, rows, _ in outcomes], [p.name for p in paths])
 
-    def test_failed_workers_keep_cache_fallback_diagnostics_and_live_semantics(self):
+    def test_failed_workers_report_live_diagnostics_with_or_without_legacy_flag(self):
         claude = [R.Candidate(Path("/fixtures/.claude")),
                   R.Candidate(Path("/fixtures/.claude2"))]
         codex = [R.Candidate(Path("/fixtures/.codex"))]
@@ -215,35 +220,193 @@ class ParallelReportTests(unittest.TestCase):
                 raise RuntimeError(secret)
             return record(path)
 
-        def cached(path, _now):
-            if path == claude[0].path:
-                return record(path)
-            raise R.Malformed("no-usage-cache")
+        for live in (False, True):
+            with self.subTest(live=live):
+                status, (groups, notes, *_), output = self.report(claude, codex, producer, live=live)
+                self.assertEqual(status, 1)
+                self.assertEqual([len(group[3]) for group in groups], [0, 0, 1])
+                self.assertIn(".claude [http-error]", notes)
+                self.assertIn(".claude2 [internal-error]", notes)
+                self.assertIn("NOT checked", output)
+                self.assertNotIn(secret, output + str(notes))
 
-        with patch.object(R, "_claude_cached", side_effect=cached) as cache:
-            status, (groups, notes, *_), output = self.report(claude, codex, producer)
-            self.assertEqual(cache.call_count, 2)
-        self.assertEqual(status, 1)
-        self.assertEqual([len(group[3]) for group in groups], [1, 0, 1])
-        self.assertTrue(any(".claude: the live read did not answer" in note for note in notes))
-        self.assertIn(".claude2 [internal-error]", notes)
-        self.assertIn("NOT checked", output)
-        self.assertNotIn(secret, output + str(notes))
+    @unittest.skipUnless(os.name == "posix", "private terminal requires POSIX")
+    def test_refresh_drains_shutdown_output_and_drops_parent_session(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cli = root / "claude"
+            cli.write_text("""#!/usr/bin/env python3
+import os, signal, time
+from pathlib import Path
+def shutdown(*_args):
+    print("x" * 262144, flush=True)  # fills an undrained terminal
+    Path("finished").touch()
+    raise SystemExit(0)
+signal.signal(signal.SIGTERM, shutdown)
+if any(value == "PARENT-ONLY" for value in os.environ.values()):
+    Path("inherited").touch()
+time.sleep(30)
+""")
+            cli.chmod(0o755)
+            session = {key: "PARENT-ONLY" for key in ("CLAUDE_CODE_MESSAGING_TOKEN",
+                       "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_PID",
+                       "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_PLUGIN_CACHE_DIR")}
+            with (patch.dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"], **session),
+                  patch.object(R.subprocess, "Popen", REAL_POPEN),
+                  patch.object(R, "_claude_token", return_value="ready")):
+                self.assertEqual(R._refresh_claude(root / ".claude2", root), "ready")
+            self.assertTrue((root / "finished").exists())
+            self.assertFalse((root / "inherited").exists())
 
-        with patch.object(R, "_claude_cached") as cache:
-            status, (groups, notes, *_), output = self.report(claude, codex, producer, live=True)
-            cache.assert_not_called()
-        self.assertEqual(status, 1)
-        self.assertEqual([len(group[3]) for group in groups], [0, 0, 1])
-        self.assertIn(".claude [http-error]", notes)
-        self.assertNotIn(secret, output + str(notes))
+    @unittest.skipUnless(os.name == "posix", "private terminal requires POSIX")
+    def test_stalled_refresh_respects_timeout_and_reaps_the_cli(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cli = root / "claude"
+            cli.write_text(STALLED_HELPER.replace("import os, time",
+                           "import os, time, signal\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+                           "os.fork()  # a hook that outlives the grace period"))
+            cli.chmod(0o755)
+            profile = root / ".claude2"
+            profile.mkdir()
+            with (patch.dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"],
+                             CANCEL_FIXTURE_ROOT=tmp),
+                  patch.object(R.subprocess, "Popen", REAL_POPEN),
+                  patch.object(R, "REFRESH_TIMEOUT", 1.0),
+                  patch.object(R, "REFRESH_GRACE", 0.3),
+                  patch.object(R, "_claude_token", side_effect=R.Malformed("token-expired"))):
+                before = time.monotonic()
+                with self.assertRaisesRegex(R.Malformed, "refresh-timeout"):
+                    R._claude_live(profile, refresh_targets={profile: root})
+                self.assertLess(time.monotonic() - before, 4)
+                pids = (root / "started").read_text().splitlines()
+                self.assertEqual(len(pids), 2)
+                for pid in map(int, pids):
+                    self.assert_gone(pid)
+
+    def assert_gone(self, pid):
+        # An orphan stays visible until init reaps it.
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return
+            time.sleep(0.02)
+        os.kill(pid, signal.SIGKILL)
+        self.fail(f"process {pid} survived")
+
+    @unittest.skipUnless(os.name == "posix", "private terminal requires POSIX")
+    def test_refresh_waits_out_a_half_written_credential_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cli = root / "claude"
+            cli.write_text(STALLED_HELPER)
+            cli.chmod(0o755)
+            with (patch.dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"],
+                             CANCEL_FIXTURE_ROOT=tmp),
+                  patch.object(R.subprocess, "Popen", REAL_POPEN),
+                  patch.object(R, "_claude_token",
+                               side_effect=[R.Malformed("response-malformed"), "ready"])):
+                self.assertEqual(R._refresh_claude(root / ".claude2", root), "ready")
+            # A login saved after the last periodic check still counts.
+            with (patch.object(R, "REFRESH_TIMEOUT", 0.2),
+                  patch.object(R, "_claude_token", return_value="ready"),
+                  R.selectors.DefaultSelector() as terminal):
+                self.assertEqual(R._await_refresh(Mock(**{"poll.return_value": None}), terminal, root),
+                                 "ready")
+
+    @unittest.skipUnless(os.name == "posix", "private terminal requires POSIX")
+    def test_a_cancelled_refresh_gets_one_sigterm(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cli = root / "claude"
+            cli.write_text("""#!/usr/bin/env python3
+import signal, time
+from pathlib import Path
+def shutdown(*_args):
+    with Path("signals").open("a") as handle:
+        handle.write("TERM\\n")
+    time.sleep(0.4)  # saving the renewed login
+    raise SystemExit(0)
+signal.signal(signal.SIGTERM, shutdown)
+Path("ready").touch()
+time.sleep(30)
+""")
+            cli.chmod(0o755)
+            cancellation = R._ReadCancellation()
+
+            def cancel_once_started(*_args, **_kwargs):
+                deadline = time.monotonic() + 8
+                while not (root / "ready").exists() and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                cancellation.cancel()
+                raise R.Malformed("token-expired")
+
+            R._reader_context.cancellation = cancellation
+            try:
+                with (patch.dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"]),
+                      patch.object(R.subprocess, "Popen", REAL_POPEN),
+                      patch.object(R, "_claude_token", side_effect=cancel_once_started),
+                      self.assertRaises(R._ReadCancelled)):
+                    R._refresh_claude(root / ".claude2", root)
+            finally:
+                del R._reader_context.cancellation
+            self.assertEqual((root / "signals").read_text().splitlines(), ["TERM"])
+
+    @unittest.skipUnless(os.name == "posix", "POSIX signal integration fixture")
+    def test_closing_the_terminal_or_ending_the_report_stops_the_refresh(self):
+        for number in (signal.SIGHUP, signal.SIGTERM):
+            with self.subTest(signal=number.name), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp).resolve()
+                profile = root / ".claude2"
+                profile.mkdir()
+                (profile / ".claude.json").write_text("{}")
+                (profile / ".credentials.json").write_text(
+                    '{"claudeAiOauth": {"accessToken": "DUMMY-SECRET", "expiresAt": 1}}')
+                bin_dir = root / "bin"
+                bin_dir.mkdir()
+                # The report asks for the version first; only the refresh session stalls.
+                claude = STALLED_HELPER.replace("with (Path", "import sys\nif sys.argv[1:]:\n"
+                                                "    sys.exit()\nwith (Path", 1)
+                for name, body in (("claude", claude), ("security", "#!/bin/sh\nexit 1\n")):
+                    (bin_dir / name).write_text(body)
+                    (bin_dir / name).chmod(0o755)
+                env = dict(os.environ, HOME=str(root), CANCEL_FIXTURE_ROOT=str(root),
+                           PATH=str(bin_dir) + os.pathsep + os.environ["PATH"],
+                           CODE_LIMITS_CLAUDE_REFRESH_DIR=str(root),
+                           CODE_LIMITS_CLAUDE_REFRESH_PROFILES=str(profile))
+                child = REAL_POPEN([sys.executable, str(SCRIPT), "--vendor", "claude"], env=env,
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                   start_new_session=True)
+                try:
+                    started = root / "started"
+                    deadline = time.monotonic() + 8
+                    while not (started.exists() and started.read_text().endswith("\n")):
+                        if time.monotonic() >= deadline or child.poll() is not None:
+                            self.fail("the refresh did not start")
+                        time.sleep(0.01)
+                    child.send_signal(number)
+                    child.communicate(timeout=8)
+                    self.assertEqual(child.returncode, 128 + number)
+                    self.assert_gone(int(started.read_text()))
+                finally:
+                    child.kill()
+                    child.communicate(timeout=5)
+                    if started.exists():
+                        with contextlib.suppress(ProcessLookupError):
+                            os.kill(int(started.read_text()), signal.SIGKILL)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX SIGINT integration fixture")
+    def test_interrupt_stops_the_refresh_session(self):
+        self.interrupt_case("refresh", aliases=True)
 
     def interrupt_case(self, kind, *, aliases=False):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             bin_dir = root / "bin"
             bin_dir.mkdir()
-            for binary in ("codex", "security"):
+            for binary in ("codex", "security", "claude"):
                 path = bin_dir / binary
                 path.write_text(STALLED_HELPER)
                 path.chmod(0o755)
@@ -282,7 +445,7 @@ class ParallelReportTests(unittest.TestCase):
                 self.assertEqual(markers("started"), started, "queued profiles started after Ctrl+C")
                 if kind in ("headers", "body"):
                     self.assertEqual(len(markers("closed")), expected)
-                if kind in ("codex", "keychain"):
+                if kind in ("codex", "keychain", "refresh"):
                     for pid in map(int, started):
                         with self.assertRaises(ProcessLookupError, msg=f"helper {pid} survived"):
                             os.kill(pid, 0)
@@ -294,6 +457,10 @@ class ParallelReportTests(unittest.TestCase):
                 except ProcessLookupError:
                     pass
                 child.communicate(timeout=5)
+                if kind == "refresh":  # the refresh session has a process group of its own
+                    for pid in map(int, markers("started")):
+                        with contextlib.suppress(ProcessLookupError):
+                            os.kill(pid, signal.SIGKILL)
 
     @unittest.skipUnless(os.name == "posix", "POSIX SIGINT integration fixture")
     def test_interrupt_closes_active_http_readers_and_cancels_queued_profiles(self):
