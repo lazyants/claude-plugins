@@ -1,15 +1,10 @@
 #!/usr/bin/env python3
 """Report every usage-limit pool this machine draws on: Claude Code profiles, Codex homes, agy.
 
-Two sources that differ in kind, and every row says which one it came from.
-
-Claude Code is read LIVE by default: each profile's OAuth token authorizes a request to the
-vendor's own usage endpoint, and whatever that read produces -- gaps included -- is the row. Only
-when the live read produces nothing at all does this fall back to the CACHE Claude Code keeps on
-disk, `<profile>/.claude.json` -> `cachedUsageUtilization`, refreshed whenever Claude Code happens
-to fetch it. That cache goes stale between fetches, and a window whose `resets_at` has already
-passed describes the PREVIOUS window -- not the current one, and not zero -- so a fallback row can
-still render as `stale-after-reset`, never presented as current usage. `--live` never uses disk.
+All quota readings are live. Claude Code uses the profile's OAuth token for the usage
+endpoint. If a local launcher opts a trusted profile into session refresh, an expired
+access token can start Claude Code once without sending any input. The CLI handles login
+renewal and runs its normal hooks and plugins. The reporter never writes credentials.
 With explicit `--quota-probe`, a statistics HTTP 429 instead triggers one native-style quota
 check (max_tokens=1); its current response headers are labelled `headers`. This can consume usage.
 
@@ -48,6 +43,8 @@ import json
 import math
 import os
 import re
+import selectors
+import signal
 import select
 import socket
 import stat
@@ -67,6 +64,8 @@ from typing import Callable, NamedTuple
 DIAGNOSTICS = (
     "token-absent",
     "token-expired",
+    "refresh-unavailable",
+    "refresh-timeout",
     "keychain-denied",
     "http-error",
     "rate-limited",
@@ -74,10 +73,10 @@ DIAGNOSTICS = (
     "response-malformed",
     "appserver-failed",
     "appserver-protocol-error",
+    "codex-token-revoked",
     "payload-malformed",
     "field-malformed",
     "candidate-unreadable",
-    "no-usage-cache",
     "stale-after-reset",
     "agy-failed",
     "agy-signed-out",
@@ -92,10 +91,14 @@ DIAGNOSTIC_SET = frozenset(DIAGNOSTICS)
 # a condition there is nothing to DO about from here -- so this stays a lookup, not a rewrite of
 # DIAGNOSTICS itself.
 HINTS = {
-    "token-expired": "open Claude Code in that profile once -- only a running session refreshes"
-                      " its login",
+    "token-expired": "open Claude Code in that profile once and sign in if prompted",
+    "refresh-unavailable": "login expired and automatic refresh failed -- check the Claude Code"
+                           " installation and trusted working directory",
+    "refresh-timeout": "login expired and automatic refresh timed out -- open Claude Code"
+                       " in that profile and sign in if prompted",
     "rate-limited": "try again in a few minutes -- quota statistics are unavailable;"
                      " this does not establish that the subscription allowance is exhausted",
+    "codex-token-revoked": "run codex login with CODEX_HOME set to that home",
     "agy-signed-out": "run that account's agy command (agy, agy2, ...) once and sign in",
     "agy-outdated": "update agy -- before 1.1.11 its print mode answers /usage by asking the"
                     " model",
@@ -124,7 +127,7 @@ TERMINAL_STATES = frozenset({REPORTED, NO_CURRENT, GAP})
 PERCENT_MAX = float("inf")
 
 # Diagnostics that mean "there is no current value here", as opposed to "this was not examined".
-KNOWN_ABSENT = frozenset({"no-usage-cache", "agy-api-key"})
+KNOWN_ABSENT = frozenset({"agy-api-key"})
 
 # --- the three JSON-RPC messages, frozen whole ------------------------------------------------
 # Serialized at import and never rebuilt. The dict literals below are never bound to a name, so
@@ -195,6 +198,7 @@ class _ReadCancellation:
         self.stopped = Event()
         self.guard = Lock()
         self.closers = {}
+        self.join_timeout = 0.5
 
     def check(self) -> None:
         if self.stopped.is_set():
@@ -226,7 +230,7 @@ class _ReadCancellation:
 _reader_context = local()
 
 
-def _start_process(*args, **kwargs):
+def _start_process(*args, graceful=False, **kwargs):
     cancellation = getattr(_reader_context, "cancellation", None)
     if cancellation is None:
         return subprocess.Popen(*args, **kwargs)
@@ -235,7 +239,9 @@ def _start_process(*args, **kwargs):
     with cancellation.guard:
         cancellation.check()
         child = subprocess.Popen(*args, **kwargs)
-        cancellation.closers[child] = child.kill
+        if graceful:
+            cancellation.join_timeout = REFRESH_GRACE + 0.5
+        cancellation.closers[child] = child.terminate if graceful else child.kill
         return child
 
 
@@ -339,7 +345,7 @@ def _decimal(value) -> float:
 
 
 # Ticks per second, named because a bare literal at the call site would not say which vendor's
-# unit it is: Codex sends `resetsAt` in seconds, Claude Code sends `fetchedAtMs` in milliseconds.
+# unit it is: Codex sends `resetsAt` in seconds, Claude Code sends `expiresAt` in milliseconds.
 EPOCH_SECONDS = 1
 EPOCH_MILLIS = 1000
 
@@ -349,7 +355,7 @@ def _from_epoch(value, per_second: int) -> datetime.datetime:
 
     The arithmetic stays INSIDE the guard. A 400-digit integer raises OverflowError in the
     division; hoisting that line out was measured turning `field-malformed` into `internal-error`
-    at the `fetchedAtMs` call site, where the nearest handler is the whole candidate's.
+    at the `expiresAt` call site, where the nearest handler is the whole candidate's.
     """
     try:
         parsed = datetime.datetime.fromtimestamp(_pos_int(value) / per_second,
@@ -413,17 +419,6 @@ def _safe_name(text: str) -> str:
 
 def _local(when: datetime.datetime) -> str:
     return when.astimezone().strftime("%d %b %H:%M %Z")
-
-
-def _age(since: datetime.datetime, now: datetime.datetime) -> str:
-    seconds = int((now - since).total_seconds())
-    if seconds < 0:
-        return "stamped in the future"
-    if seconds < 3600:
-        return f"{seconds // 60}m old"
-    if seconds < 86400:
-        return f"{seconds // 3600}h{(seconds % 3600) // 60:02d}m old"
-    return f"{seconds // 86400}d{(seconds % 86400) // 3600:02d}h old"
 
 
 def _window_label(minutes: int) -> str:
@@ -515,24 +510,11 @@ def _hue(percent: float) -> str:
 
 
 def _source(freshness: str, group: str) -> str:
-    """Shorten a row's provenance to the part that varies.
-
-    The producers spell freshness out per record -- `live 26 Aug 19:43 CEST`, `cache 2d04h old`.
-    In a table every live row repeats the same stamp, which is already in the header, so the
-    column becomes a wall of identical text and the reader stops reading it. What still varies
-    is WHICH source and, for a cache, how old. Nothing is dropped that the header does not say.
-    """
+    """The report header already carries the timestamp."""
     if freshness.startswith("headers "):
         return "headers"
     if freshness.startswith("live"):
-        # `api` vs `live` also keeps the VENDOR readable off the row. A Claude row can be live in
-        # EITHER mode now -- default reads live first, `--live` reads live only -- and under
-        # `--live` both vendors are live together; two candidates may also share a directory
-        # basename, so without this the flat table can show two rows that are genuinely
-        # indistinguishable.
         return "api" if group == CLAUDE_GROUP else "live"
-    if freshness.startswith("cache "):
-        return freshness[len("cache "):].replace(" old", "")
     return freshness
 
 
@@ -852,65 +834,11 @@ def _claude_row(entry: dict, freshness: str, now: datetime.datetime) -> Record:
 
 
 def _claude_config(profile: Path) -> Path:
-    """The file a Claude profile keeps its cached usage in.
-
-    MEASURED, not assumed. The vendor's own diagnostics name "CLAUDE_CONFIG_DIR, the HOME it
-    defaults from" as where settings are found and call the file `~/.claude.json`, so the path
-    is `<CLAUDE_CONFIG_DIR or $HOME>/.claude.json` -- and the DEFAULT profile's config sits
-    BESIDE `~/.claude`, not inside it. `~/.claude` is that profile's data directory only.
-
-    Reproduced here: `~/.claude/.claude.json` also exists, as a leftover from an older layout --
-    weeks stale, carrying an account but no `cachedUsageUtilization` at all. So "a config file
-    is there" was mistaken for "the right config file is there", and the default account
-    reported `no-usage-cache` while its weekly pool sat at 87%. A profile named explicitly by
-    its own path is treated the same way, because it is the same directory either way.
-    """
+    """Discovery marker. The default profile keeps it beside its data directory."""
     home = Path(os.path.expanduser("~"))
     if profile == home / ".claude":
         return home / ".claude.json"
     return profile / ".claude.json"
-
-
-def _claude_cached(profile: Path, now: datetime.datetime) -> list[Record]:
-    """Records for one Claude profile from its cache. The container is validated FIRST.
-
-    A container that parses but yields zero recognised records is a gap, not an empty success: a
-    loop that runs zero times otherwise prints exactly what a passing one prints.
-    """
-    try:
-        with open(_claude_config(profile), encoding="utf-8") as handle:
-            blob = json.load(handle)
-    except FileNotFoundError:
-        raise Malformed("no-usage-cache") from None
-    except (OSError, ValueError):
-        raise Malformed("payload-malformed") from None
-
-    if not isinstance(blob, dict):
-        raise Malformed("payload-malformed")
-
-    cached = blob.get("cachedUsageUtilization")
-    if cached is None:
-        # An absent cache is reported as an absent cache, and `hasAvailableSubscription` is not
-        # consulted -- not to suppress a profile, and not to WORD its absence either.
-        #
-        # MEASURED across every profile on this machine: the flag reads false on accounts that
-        # are demonstrably subscribed. Two ship it beside a full, freshly fetched `limits`
-        # array, one of them at 100% of its weekly pool; reading it as "not subscribed"
-        # suppressed exactly the account whose number mattered most, under a diagnostic that
-        # exits 0, so nothing anywhere said a pool had gone unread. The third ships it beside
-        # no cache at all, on the DEFAULT profile of a Claude Max 20x subscription whose pools
-        # a live read reads without trouble -- and the report answered "where is this
-        # account" with `no-subscription`, a claim about billing this module never verified and
-        # has no way to verify. The flag's only surviving reading is "this says nothing".
-        raise Malformed("no-usage-cache")
-    cached = _obj(cached)
-
-    fetched = _from_epoch(cached.get("fetchedAtMs"), EPOCH_MILLIS)
-    freshness = f"cache {_age(fetched, now)}"
-    records = _claude_rows(_obj(cached.get("utilization")), freshness, now)
-    if not records:
-        raise Malformed("payload-malformed")
-    return records
 
 
 def _keychain_service(profile: Path) -> str:
@@ -935,7 +863,7 @@ def _keychain_service(profile: Path) -> str:
     return KEYCHAIN_SERVICE_PREFIX + digest
 
 
-def _keychain_blob(profile: Path) -> dict:
+def _keychain_blob(profile: Path, timeout: float) -> dict:
     """The credential OBJECT for a profile that has no credential file on disk.
 
     `security ... -w` writes the whole stored JSON, not a bearer. Treating its stdout as the token
@@ -945,7 +873,7 @@ def _keychain_blob(profile: Path) -> dict:
     try:
         done = _capture_process(
             ["security", "find-generic-password", "-s", _keychain_service(profile), "-w"],
-            timeout=30.0,
+            timeout=timeout,
         )
     except (OSError, subprocess.SubprocessError):
         raise Malformed("keychain-denied") from None
@@ -988,7 +916,7 @@ def _bearer(blob) -> str:
     return token
 
 
-def _claude_token(profile: Path) -> str:
+def _claude_token(profile: Path, *, timeout: float = 30.0) -> str:
     """Return the profile's bearer. Never rendered, never logged, never placed in an argv.
 
     The file is the CLI's fallback store: a login normally goes to the Keychain, and the CLI
@@ -1006,7 +934,7 @@ def _claude_token(profile: Path) -> str:
         # .credentials.json symlink therefore takes the keychain path too. Left as it is: the
         # reachable case is a profile that has no credential file, and adding a symlink probe
         # would be machinery for an edge nobody has produced.
-        return _bearer(_keychain_blob(profile))
+        return _bearer(_keychain_blob(profile, timeout))
     except OSError:
         # Present but unreadable. Path.exists() answers False for a permission failure from
         # 3.14 and raises below it, so testing for the file first would read this as absence
@@ -1028,9 +956,101 @@ def _claude_token(profile: Path) -> str:
         # a profile whose file exists must not report `keychain-denied` for a store it never
         # needed.
         try:
-            return _bearer(_keychain_blob(profile))
+            return _bearer(_keychain_blob(profile, timeout))
         except Malformed:
             raise file_error from None
+
+
+REFRESH_TIMEOUT = 12.0
+REFRESH_GRACE = 5.0
+
+
+def _refresh_targets(home: Path) -> dict[Path, Path]:
+    """Only the launcher can opt trusted profiles into running their hooks and plugins."""
+    directory = Path(os.environ.get("CODE_LIMITS_CLAUDE_REFRESH_DIR", ""))
+    if os.name != "posix" or not directory.is_absolute():
+        return {}
+    paths = os.environ.get("CODE_LIMITS_CLAUDE_REFRESH_PROFILES", "").split(os.pathsep)
+    return {path: directory for path in map(Path, paths)
+            if path.is_absolute() and path.parent == home and path.name.startswith(".claude")}
+
+
+def _drain_terminal(terminal, seconds: float) -> None:
+    """Discard private output, including shutdown writes that could fill the PTY."""
+    for key, _ in terminal.select(max(0, min(seconds, 0.1))):
+        try:
+            if os.read(key.fd, 65536):
+                continue
+        except OSError:
+            pass  # Some systems signal terminal EOF with EIO.
+        terminal.unregister(key.fd)
+
+
+def _stop_claude(child, terminal) -> None:
+    # Let the CLI finish saving its login and clean up its own hooks before escalating.
+    try:
+        child.terminate()
+        deadline = time.monotonic() + REFRESH_GRACE
+        while child.poll() is None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                try:
+                    os.killpg(child.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                break
+            _drain_terminal(terminal, remaining)
+    finally:
+        _finish_process(child)
+
+
+def _await_refresh(child, terminal, profile: Path) -> str:
+    deadline = time.monotonic() + REFRESH_TIMEOUT
+    check_at = time.monotonic() + 1
+    cancellation = getattr(_reader_context, "cancellation", None)
+    while time.monotonic() < deadline:
+        if cancellation is not None:
+            cancellation.check()
+        # A descendant can inherit the terminal. Check the leader even without EOF.
+        done = child.poll() is not None
+        now = time.monotonic()
+        if done or now >= check_at:
+            try:
+                return _claude_token(profile, timeout=max(0.1, deadline - now))
+            except Malformed as error:
+                # A credential file can be temporarily incomplete while Claude replaces it.
+                if done or error.code not in ("token-expired", "response-malformed"):
+                    raise Malformed("token-expired") from None
+            check_at = time.monotonic() + 2
+        _drain_terminal(terminal, min(check_at, deadline) - time.monotonic())
+    raise Malformed("refresh-timeout")
+
+
+def _refresh_claude(profile: Path, directory: Path) -> str:
+    # Match the user's normal profile selection, including the unsuffixed default Keychain
+    # service. Do not forward another session's authentication or nested-session markers.
+    inherited = {"CLAUDE_CONFIG_DIR", "CLAUDECODE", "CLAUDE_PID", "CLAUDE_SESSION_ID",
+                 "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_PARENT_SESSION_ID"}
+    prefixes = ("ANTHROPIC_", "CLAUDE_CODE_OAUTH_", "CLAUDE_CODE_MESSAGING_",
+                "CLAUDE_CODE_SESSION_", "CODE_LIMITS_CLAUDE_")
+    env = {k: v for k, v in os.environ.items() if k not in inherited and not k.startswith(prefixes)}
+    if profile != Path.home() / ".claude":
+        env["CLAUDE_CONFIG_DIR"] = str(profile)
+    with selectors.DefaultSelector() as terminal:
+        master, slave = os.openpty()
+        try:
+            try:
+                terminal.register(master, selectors.EVENT_READ)
+                child = _start_process(["claude"], cwd=directory, env=env, stdin=slave, stdout=slave,
+                                       stderr=slave, start_new_session=True, graceful=True)
+            finally:
+                os.close(slave)
+            try:
+                return _await_refresh(child, terminal, profile)
+            finally:
+                _stop_claude(child, terminal)
+        finally:
+            os.close(master)
 
 
 def _claude_http(token: str, agent: str, quota_body=None):
@@ -1164,8 +1184,21 @@ def _claude_probe(token: str, agent: str, model: str) -> list[Record]:
 
 
 def _claude_live(profile: Path, *, quota_probe: bool = False,
-                 quota_model: str = QUOTA_MODEL, include_scoped: bool = False) -> list[Record]:
-    token = _claude_token(profile)
+                 quota_model: str = QUOTA_MODEL, include_scoped: bool = False,
+                 refresh_targets: dict[Path, Path] | None = None) -> list[Record]:
+    try:
+        token = _claude_token(profile)
+    except Malformed as error:
+        if error.code != "token-expired" or not refresh_targets or profile.is_symlink():
+            raise
+        # Identical candidate paths share a worker lock. Consume permission once per run.
+        directory = refresh_targets.pop(profile, None)
+        if directory is None:
+            raise
+        try:
+            token = _refresh_claude(profile, directory)
+        except (OSError, subprocess.SubprocessError):
+            raise Malformed("refresh-unavailable") from None
     agent = _claude_user_agent()
     status, body, _headers = _claude_http(token, agent)
     now = datetime.datetime.now(datetime.timezone.utc)  # observation time, not run-start time
@@ -1350,6 +1383,13 @@ def _appserver_result(home: Path) -> dict:
                 if not isinstance(message, dict) or message.get("id") != _RATE_LIMITS_ID:
                     continue
                 if "error" in message:
+                    error = message["error"]
+                    detail = error.get("message") if isinstance(error, dict) else None
+                    # The app-server wraps the backend status and error code in the message.
+                    # Select a fixed diagnostic without displaying that message.
+                    if (isinstance(detail, str) and re.search(r"\b401 Unauthorized\b", detail)
+                            and re.search(r'"code"\s*:\s*"token_revoked"', detail)):
+                        raise Malformed("codex-token-revoked")
                     raise Malformed("appserver-protocol-error")
                 result = message.get("result")
                 if not isinstance(result, dict):
@@ -1829,10 +1869,6 @@ class Candidate:
 def _explicit(path: Path) -> Candidate:
     """An explicitly named candidate still gets a probe, and is made absolute first.
 
-    Discovery cannot hand over a directory that is not there, but an argument can, and without
-    the probe a typo'd or moved profile reaches the producer, finds nothing, and reports a clean
-    "no cache" -- a verdict about a profile that was never examined at all.
-
     Absolute because the Keychain service name is the hash of the profile's absolute path, and
     only discovery produces one of those for free. `--claude-profile .claude-work` from the
     parent directory otherwise hashes the two-word spelling the caller typed, finds no item, and
@@ -1985,7 +2021,8 @@ def _parallel_examine(
             future.cancel()
         raise
     finally:
-        deadline = time.monotonic() + 0.5 if cancellation.stopped.is_set() else None
+        deadline = (time.monotonic() + cancellation.join_timeout
+                    if cancellation.stopped.is_set() else None)
         for reader in started:
             reader.join(None if deadline is None else max(0.0, deadline - time.monotonic()))
 
@@ -2271,11 +2308,17 @@ def _render(groups: list[tuple[str, str, str, list[Record]]], notes: list[str],
                     DIM))
 
 
+def _profile_location(path: Path) -> Path:
+    # Match alternate spellings of the parent (such as /var and /private/var on macOS)
+    # without treating differently named profiles as one when their directories are symlinks.
+    return Path(os.path.realpath(path.parent)) / path.name
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Report Claude Code, Codex and Antigravity CLI usage limits.")
-    parser.add_argument("--live", action="store_true",
-                        help="read Claude usage live only; never fall back to the on-disk cache")
+    # Older launchers pass this flag. Live is now the only mode.
+    parser.add_argument("--live", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--quota-probe", action="store_true",
                         help="on Claude statistics HTTP 429, make one quota-check request with"
                              " max_tokens=1 and read its quota headers (may consume usage)")
@@ -2288,6 +2331,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="examine this Claude profile (repeatable; replaces discovery)")
     parser.add_argument("--codex-home", action="append", default=[], metavar="PATH",
                         help="examine this Codex home (repeatable; replaces discovery)")
+    parser.add_argument("--exclude-profile", action="append", default=[], metavar="PATH",
+                        help="skip an automatically discovered profile path (repeatable)")
     parser.add_argument("--color", choices=("auto", "always", "never"), default="auto",
                         help="colourise the report (default: auto -- a terminal, NO_COLOR unset)")
     args = parser.parse_args(argv)
@@ -2304,6 +2349,8 @@ def main(argv: list[str] | None = None) -> int:
 
     home = Path(os.path.expanduser("~"))
     now = datetime.datetime.now(datetime.timezone.utc)
+    excluded = {_profile_location(Path(os.path.abspath(os.path.expanduser(path))))
+                for path in args.exclude_profile}
 
     claude = ([] if args.vendor not in ("all", "claude")
               else [_explicit(Path(p)) for p in args.claude_profile]
@@ -2319,22 +2366,36 @@ def main(argv: list[str] | None = None) -> int:
     groups: list[tuple[str, str, str, list[Record]]] = []
     observations = []
 
+    refresh_targets = _refresh_targets(home)
     producer = (functools.partial(_claude_live, quota_probe=args.quota_probe,
-                                  quota_model=args.quota_model, include_scoped=args.json)
-                if args.quota_probe or args.json else _claude_live)
+                                  quota_model=args.quota_model, include_scoped=args.json,
+                                  refresh_targets=refresh_targets)
+                if args.quota_probe or args.json or refresh_targets else _claude_live)
     batches = []
     if args.vendor in ("all", "claude"):
-        batches.append((CLAUDE_GROUP, claude, producer, not args.live))
+        batches.append((CLAUDE_GROUP, claude, producer))
     if args.vendor in ("all", "codex"):
-        batches.append((CODEX_GROUP, codex, _codex_records, False))
+        batches.append((CODEX_GROUP, codex, _codex_records))
     if args.vendor in ("all", "agy"):
-        batches.append((AGY_GROUP, agy, _agy_records, False))
+        batches.append((AGY_GROUP, agy, _agy_records))
+
+    explicit = {CLAUDE_GROUP: args.claude_profile, CODEX_GROUP: args.codex_home}
+    selected_batches = []
+    for group, candidates, producer in batches:
+        selected = (candidates if not excluded or explicit.get(group)
+                    else [candidate for candidate in candidates
+                          if _profile_location(candidate.path) not in excluded])
+        if candidates and not selected:
+            notes.append(f"{group}: all discovered profiles excluded")
+            continue
+        selected_batches.append((group, selected, producer))
+
     outcomes = iter(_parallel_examine([
         (candidate, producer)
-        for _group, candidates, producer, _fallback in batches
+        for _group, candidates, producer in selected_batches
         for candidate in candidates
     ]))
-    for group, candidates, producer, cache_fallback in batches:
+    for group, candidates, _producer in selected_batches:
         if not candidates and group == AGY_GROUP and args.vendor == "all":
             # agy keeps its one account at one fixed path, so finding nothing there means agy
             # has never run on this machine -- a fact, not a discovery miss. A Claude/Codex
@@ -2353,55 +2414,6 @@ def main(argv: list[str] | None = None) -> int:
         for candidate in candidates:
             state, records, code = next(outcomes)
             where = _safe_name(candidate.label or candidate.path.name)
-            if cache_fallback and not records and not candidate.gap:
-                # The live read is the DEFAULT read now, tried for every candidate before the
-                # cache is even opened -- so this is not a retry, it is the first read failing.
-                # A candidate whose PATH is what is wrong (`candidate.gap`) is excluded: the
-                # cache would fail for the identical structural reason, and a second "the live
-                # read did not answer" note beside the one the path failure already prints would
-                # say the same thing twice.
-                #
-                # Logging in does NOT make a stale cache current on its own, which is part of why
-                # reading live first is worth doing at all. The CLI rewrites `.claude.json` at
-                # login but refreshes `cachedUsageUtilization` only after a request that carries
-                # usage back -- so a profile can be freshly authenticated and still be describing
-                # a window three days gone if this fallback did not exist.
-                #
-                # A live read that fails costs nothing WHEN the cache has something to say: the
-                # cache is read exactly as the old default did, and a NOTE explains why --
-                # deliberately not a warning, because default mode still read a value and
-                # reported it.
-                #
-                # Assigned directly rather than merged: a row comes from ONE read, whole -- gaps
-                # included. Merging the two per window looked strictly better and was worse: with
-                # a live gap suppressed by a cached cell, nothing was left to gap the run, and the
-                # row rendered a CACHED figure under the live provenance its first cell carried --
-                # a stale number labelled `api`, no note, exit 0. The `not records` guard above is
-                # exactly the condition under which the live read produced nothing to prefer, so
-                # what follows -- when the cache answers -- is always the cache's own triple,
-                # whole.
-                #
-                # Only the cached reader takes the run's clock here: it dates the row from a file
-                # written before the run, where the live readers elsewhere in this loop time-stamp
-                # their own observation, because a keychain prompt or a stalled app-server can put
-                # minutes between run start and the answer they are describing.
-                detail = _with_hint(code) or "the backend returned nothing to read"
-                cached_state, cached_records, cached_code = _examine(
-                    candidate, lambda profile: _claude_cached(profile, now))
-                if cached_records:
-                    notes.append(f"{where}: the live read did not answer -- {detail}")
-                    state, records, code = cached_state, cached_records, cached_code
-                else:
-                    # Neither source supplied usage -- the profile did not merely go unrefreshed,
-                    # nothing was read about it at all -- so this is a GAP, not a success. That is
-                    # the same rule `--live` already follows when ITS live read comes up empty; a
-                    # cache that also has nothing to say may not quietly turn that into exit 0.
-                    # `state`/`records`/`code` are left exactly as the live read set them above
-                    # (GAP, [], the live code) so the ordinary machinery below -- the candidate
-                    # note, the NOT-checked warning, the exit status -- fires unchanged; only the
-                    # note text is replaced, naming BOTH failures instead of just the live one.
-                    notes.append(f"{where}: the live read did not answer -- {detail}; the"
-                                 f" on-disk cache had nothing to fall back on -- {cached_code}")
             if code:
                 # A candidate-level outcome has no pool to hang a row on, so it becomes a note.
                 # It still decides the exit status below, exactly as before.
@@ -2432,9 +2444,10 @@ def main(argv: list[str] | None = None) -> int:
                          ensure_ascii=True, allow_nan=False))
         return 1 if warnings else 0
 
-    codex_examined = any(candidate.gap == "" for candidate in codex)
-    agy_examined = any(candidate.gap == "" for candidate in agy)
-    _render(groups, notes, now, paint, codex_examined=codex_examined, agy_examined=agy_examined)
+    examined = {group for group, candidates, _ in selected_batches
+                if any(not candidate.gap for candidate in candidates)}
+    _render(groups, notes, now, paint, codex_examined=CODEX_GROUP in examined,
+            agy_examined=AGY_GROUP in examined)
 
     if warnings:
         print(paint("\nwarnings", RED))
@@ -2445,6 +2458,14 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    # A private terminal puts the refresh CLI in its own session. Let the existing
+    # cancellation path stop it when the caller closes the terminal or ends the report.
+    if os.name == "posix":
+        def terminate(signum, _frame):
+            sys.exit(128 + signum)
+
+        signal.signal(signal.SIGHUP, terminate)
+        signal.signal(signal.SIGTERM, terminate)
     try:
         sys.exit(main())
     except KeyboardInterrupt:

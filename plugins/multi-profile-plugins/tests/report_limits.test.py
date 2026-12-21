@@ -93,6 +93,9 @@ if marker:
     with open(marker, "a", encoding="utf-8") as handle:
         print(" ".join(sys.argv[1:]), file=handle)
 payload = os.environ.get("STUB_SECURITY_PAYLOAD")
+if keychain := os.environ.get("STUB_KEYCHAIN_FILE"):
+    with open(keychain) as handle:
+        payload = handle.read()
 if payload is not None:          # the SUCCESS path; absent, this stub denies as before
     sys.stdout.write(payload)
     sys.exit(0)
@@ -100,14 +103,28 @@ sys.exit(int(os.environ.get("STUB_SECURITY_RC", "1")))
 '''
 
 STUB_CLAUDE = '''#!/usr/bin/env python3
-"""Stand-in for `claude --version`: the report script reads the installed version from it, and
-a suite that reached the operator's real `claude` would measure the machine, not the fixture."""
+"""Stand-in for version queries and the optional interactive login refresh."""
 import os, sys
 
 marker = os.environ.get("STUB_CLAUDE_MARKER")
 if marker:
     with open(marker, "a", encoding="utf-8") as handle:
         print(" ".join(sys.argv[1:]), file=handle)
+if not sys.argv[1:]:
+    import json, time
+    from pathlib import Path
+    profile = Path(os.environ.get("CLAUDE_CONFIG_DIR", Path.home() / ".claude"))
+    with open(os.environ["STUB_STARTS"], "a") as log:
+        log.write(json.dumps([str(profile), os.getcwd(), os.isatty(0), os.isatty(1),
+                              "CLAUDE_CONFIG_DIR" in os.environ,
+                              "CLAUDE_CODE_OAUTH_TOKEN" in os.environ]) + "\\n")
+    print("PRIVATE-SESSION-TEXT", flush=True)
+    if os.environ.get("STUB_REFRESH") == "success":
+        store = Path(os.environ.get("STUB_KEYCHAIN_FILE", profile / ".credentials.json"))
+        store.write_text(json.dumps({
+            "claudeAiOauth": {"accessToken": "updated", "expiresAt": int(time.time() + 300) * 1000}}))
+        time.sleep(30)  # real Claude waits for input
+    sys.exit(0)
 sys.stdout.write(os.environ.get("STUB_CLAUDE_VERSION_OUT", "2.1.295 (Claude Code)") + "\\n")
 sys.stdout.flush()
 sys.exit(int(os.environ.get("STUB_CLAUDE_VERSION_RC", "0")))
@@ -161,6 +178,9 @@ record = os.environ["STUB_RECORD"]
 mode = os.environ.get("STUB_MODE", "ok")
 with open(record, "w", encoding="utf-8") as handle:
     json.dump({"argv": sys.argv, "env": dict(os.environ)}, handle)
+if "STUB_CODEX_CALLS" in os.environ:
+    with open(os.environ["STUB_CODEX_CALLS"], "a", encoding="utf-8") as handle:
+        handle.write(os.environ["CODEX_HOME"] + "\\n")
 
 transcript = os.environ["STUB_TRANSCRIPT"]
 if mode == "nonzero-exit":
@@ -189,6 +209,8 @@ if mode == "eof":
     sys.exit(0)
 if mode == "error-reply":
     print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": {"code": -1, "message": "no"}}))
+elif mode == "rate-limit-error":
+    print(json.dumps({"jsonrpc": "2.0", "id": 2, "error": json.loads(os.environ["STUB_RESULT"])}))
 elif mode == "wrong-id":
     print(json.dumps({"jsonrpc": "2.0", "id": 99, "result": {}}))
 else:
@@ -238,6 +260,11 @@ class _StubHTTPSConnection:
         self._host = host
 
     def request(self, method, path, body=None, headers=None):
+        # Each synthetic fixture token can carry its own simulated reply. Never log the token.
+        self._reply = None
+        for key, value in (headers or {}).items():
+            if key.lower() == "authorization" and value.startswith("Bearer fixture-"):
+                self._reply = bytes.fromhex(value.removeprefix("Bearer fixture-"))
         # Nothing derived from the bearer -- only whether one was sent.
         bearer_present = any(
             str(name).lower() == "authorization" and str(value).startswith("Bearer ")
@@ -254,6 +281,8 @@ class _StubHTTPSConnection:
 
     def getresponse(self):
         status = os.environ.get("STUB_HTTPS_STATUS")
+        if status is None and self._reply is not None:
+            return _StubHTTPSResponse(200, self._reply)
         if status is None:
             raise OSError("stub: no live answer configured -- refusing the real network")
         body = os.environ.get("STUB_HTTPS_BODY", "").encode("utf-8")
@@ -361,11 +390,12 @@ def pool_rows(stdout: str) -> list[tuple[str, str, str]]:
     return []
 
 
-def voucher_rows(stdout: str) -> list[str]:
+def voucher_rows(stdout: str, where: str | None = None) -> list[str]:
     """The band's voucher rows only. The credits balance shares the block and is keyed by POOL
     rather than by home, so its fields sit one column across -- reading a count off it would be
     reading the wrong row entirely."""
-    return [row for row in voucher_band(stdout) if not row.startswith("credits")]
+    return [row for row in voucher_band(stdout) if not row.startswith("credits")
+            and (where is None or row.split()[0] == where)]
 
 
 def iso(delta_hours: float) -> str:
@@ -403,29 +433,25 @@ def make_claude(root: Path, name: str, blob, token: bool = True) -> Path:
     return profile
 
 
+def make_live(root: Path, name: str, *, entries=None, flat=None) -> Path:
+    """Give each live stub its own response, even for simultaneous reads of same-name profiles."""
+    profile = make_claude(root, name, {}, token=False)
+    payload = {"limits": entries} if entries is not None else flat
+    token = "fixture-" + json.dumps(payload).encode().hex()
+    (profile / ".credentials.json").write_text(json.dumps({
+        "claudeAiOauth": {"accessToken": token, "expiresAt": now_ms(24)}}))
+    return profile
+
+
 UNSET = object()
 
 
-def cached(entries=None, flat=None, fetched_ms=UNSET, subscription=None, utilization=None):
-    blob: dict = {}
-    if subscription is not None:
-        blob["hasAvailableSubscription"] = subscription
-    # `utilization` REPLACES the container; the precedence is written first so it cannot look
-    # like it composes with the two below it, which is how a fixture passing both would silently
-    # lose them.
-    inner: dict = {}
-    if utilization is not None:
-        inner = utilization
-    else:
-        if entries is not None:
-            inner["limits"] = entries
-        if flat is not None:
-            inner.update(flat)
-    blob["cachedUsageUtilization"] = {
+def cached(entries, fetched_ms=UNSET):
+    """Disk decoy for tests that must never report a cached figure."""
+    return {"cachedUsageUtilization": {
         "fetchedAtMs": now_ms(-1) if fetched_ms is UNSET else fetched_ms,
-        "utilization": inner,
-    }
-    return blob
+        "utilization": {"limits": entries},
+    }}
 
 
 def entry(kind: Any = "weekly_all", percent: Any = 42, resets: Any = None,
@@ -494,6 +520,8 @@ def run(args, root: Any = None, stub_mode="ok", stub_result=None, timeout=90,
     env = dict(os.environ)
     env.pop("HTTPS_PROXY", None)
     env.pop("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", None)   # set inside a second account's agy session
+    env.pop("CODE_LIMITS_CLAUDE_REFRESH_DIR", None)
+    env.pop("CODE_LIMITS_CLAUDE_REFRESH_PROFILES", None)
     # Confine discovery. Without this, a case that passes no explicit candidate falls back to the
     # real home directory, reads the operator's own profiles, and spawns the real app-server
     # against their live Codex homes -- a suite that measures the machine instead of the fixture.
@@ -589,8 +617,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # 5 / 6 -- a window whose reset has passed, and per-row freshness.
     stale_root = root / "stale"
-    make_claude(stale_root, ".claude9", cached(entries=[entry(resets=iso(-5), percent=67)],
-                                               fetched_ms=now_ms(-72)), token=False)
+    make_live(stale_root, ".claude9", entries=[entry(resets=iso(-5), percent=67)])
     done, _, _ = run(["--claude-profile", str(stale_root / ".claude9"),
                       "--codex-home", str(stale_root / ".nope")])
     check("5 past reset renders stale-after-reset", "stale-after-reset" in done.stdout, done.stdout)
@@ -602,9 +629,9 @@ with tempfile.TemporaryDirectory() as tmp:
     row = [ln for ln in done.stdout.splitlines() if "67%" in ln]
     check("5 it is not presented as a current row",
           len(row) == 1 and "ago" in row[0], str(row))
-    check("6 the row carries its own cache age", "3d00h" in done.stdout, done.stdout)
+    check("6 the live row names the API", bool(row) and row[0].endswith(" api"), str(row))
 
-    # 7 / 8 / 9 -- an absent cache is ONE state, whatever the subscription flag beside it says.
+    # 7 / 8 / 9 -- subscription flags cannot explain a network failure.
     empty = root / "states"
     empty.mkdir(exist_ok=True)
     clean_codex = make_codex_home(empty, ".codexClean")
@@ -615,32 +642,23 @@ with tempfile.TemporaryDirectory() as tmp:
                       "--claude-profile", str(empty / ".claudeB"),
                       "--claude-profile", str(empty / ".claudeC"),
                       "--codex-home", str(clean_codex)], root=empty)
-    # A valid sentinel token (make_claude's default) means the live read is attempted and fails
-    # against the stub, and the cache then has no-usage-cache to offer either -- neither source
-    # answered, so this is now a GAP naming BOTH failures, not the cache's bracketed code alone.
-    check("7 absent cache combines with the failed live read into one gap, not 0%",
-          "the on-disk cache had nothing to fall back on -- no-usage-cache" in done.stdout,
-          done.stdout)
-    check("8 the flag never renames the absence",
-          "[no-subscription]" not in done.stdout, done.stdout)
-    check("9 all three profiles land in that one combined state",
-          done.stdout.count("the on-disk cache had nothing to fall back on -- no-usage-cache")
-          == 3, done.stdout)
-    check("7/8 the absence state gaps the run now -- neither source supplied usage",
-          done.returncode == 1, f"rc={done.returncode}\n{done.stdout}")
+    check("7 network failure is a gap", done.returncode == 1, done.stdout)
+    check("8 the flag never renames the absence", "[no-subscription]" not in done.stdout, done.stdout)
+    check("9 all three profiles report the same live failure",
+          done.stdout.count("[http-error]") == 3, done.stdout)
     check("7/8 and each profile is named in the warnings",
           done.stdout.count("NOT checked -- http-error") == 3, done.stdout)
 
     # 10 / 11 -- the two container shapes.
     shapes = root / "shapes"
-    make_claude(shapes, ".claudeD", cached(entries=[
+    make_live(shapes, ".claudeD", entries=[
         entry(kind="weekly_scoped", percent=19,
               scope={"model": {"id": None, "display_name": "Fable"}, "surface": None}),
-    ]))
-    make_claude(shapes, ".claudeE", cached(flat={
+    ])
+    make_live(shapes, ".claudeE", flat={
         "five_hour": {"utilization": 11, "resets_at": iso(3)},
         "seven_day": {"utilization": 22, "resets_at": iso(50)},
-    }))
+    })
     done, _, _ = run(["--claude-profile", str(shapes / ".claudeD"),
                       "--claude-profile", str(shapes / ".claudeE"),
                       "--codex-home", str(shapes / ".nope")])
@@ -648,18 +666,10 @@ with tempfile.TemporaryDirectory() as tmp:
     # the vendor produces, since `session` and `weekly_all` ship beside it. Putting it back was a
     # substitution like any other: the report would print the pool it was told to hide and call
     # the run clean. It gaps instead, visibly.
-    # The live read fails first (http-error against the stub), so the final bracketed note
-    # carries THAT code; the cache's own payload-malformed now names the combined note instead.
     check("10 a profile whose only entry is the hidden pool gaps",
-          ".claudeD" in done.stdout
-          and "the on-disk cache had nothing to fall back on -- payload-malformed" in done.stdout,
-          done.stdout)
+          ".claudeD [response-malformed]" in done.stdout, done.stdout)
     check("10 and the hidden pool is not put back on the page",
           "Fable" not in done.stdout and "19%" not in done.stdout, done.stdout)
-    # Matched on "(flat)" too, not just the candidate name: default mode's live-first read fails
-    # against the stub and falls back to this cache, so `.claudeE` also appears on the new
-    # fallback note's own line now -- the note carries no "(flat)" text, so this stays the ONE
-    # table row.
     flat = [ln for ln in done.stdout.splitlines() if ".claudeE" in ln and "(flat)" in ln]
     check("11 the flat fallback says which container shape answered",
           len(flat) == 1, str(flat))
@@ -667,26 +677,21 @@ with tempfile.TemporaryDirectory() as tmp:
           bool(flat) and "11%" in flat[0] and "22%" in flat[0], str(flat))
 
     # 12 -- container table: shapes that must gap BEFORE any record is formed.
-    for label, blob in (
-        ("limits null", cached(utilization={"limits": None})),
-        ("limits is an object", cached(utilization={"limits": {}})),
-        ("utilization not an object", {"cachedUsageUtilization":
-                                       {"fetchedAtMs": now_ms(-1), "utilization": []}}),
-        ("zero recognised records", cached(utilization={})),
-        ("cache not an object", {"cachedUsageUtilization": []}),
+    for label, blob, diagnostic in (
+        ("limits null", {"limits": None}, "response-malformed"),
+        ("limits is an object", {"limits": {}}, "payload-malformed"),
+        ("utilization not an object", {"utilization": []}, "response-malformed"),
+        ("zero recognised records", {}, "response-malformed"),
+        ("response not an object", [], "response-malformed"),
     ):
         box = root / f"c-{abs(hash(label))}"
-        make_claude(box, ".claudeX", blob)
-        done, _, _ = run(["--claude-profile", str(box / ".claudeX"),
-                          "--codex-home", str(box / ".nope")])
-        # The live read fails first (http-error), so the bracketed candidate note carries THAT
-        # code now; the cache's payload-malformed names the combined note instead.
-        check(f"12 container {label} -> payload-malformed",
-              done.stdout.count(
-                  "the on-disk cache had nothing to fall back on -- payload-malformed") == 1,
-              done.stdout)
+        prof = make_claude(box, ".claudeX", {})
+        done, _, _ = run(["--vendor", "claude", "--claude-profile", str(prof)], root=box,
+                         https_status=200, https_body=json.dumps(blob))
+        check(f"12 container {label} -> {diagnostic}",
+              f".claudeX [{diagnostic}]" in done.stdout, done.stdout)
         check(f"12 container {label} -> the CLAUDE candidate is what gapped",
-              ".claudeX" in done.stdout.split("warnings")[-1], done.stdout)
+              done.returncode == 1 and ".claudeX" in done.stdout.split("warnings")[-1], done.stdout)
 
     # 13 -- scalar table. The last two rows pin TZ, and that is not incidental: whether a
     # timestamp at the edge of the range can be rendered depends on the SIGN of the local UTC
@@ -710,7 +715,7 @@ with tempfile.TemporaryDirectory() as tmp:
          entry(resets="0001-01-01T00:00:00+00:00"), {"TZ": "XXX+12"}),
     ):
         box = root / f"s-{abs(hash(label))}"
-        make_claude(box, ".claudeY", cached(entries=[bad]))
+        make_live(box, ".claudeY", entries=[bad])
         done, _, _ = run(["--claude-profile", str(box / ".claudeY"),
                           "--codex-home", str(box / ".nope")], extra_env=env)
         check(f"13 scalar {label} -> field-malformed", "[field-malformed]" in done.stdout,
@@ -721,15 +726,10 @@ with tempfile.TemporaryDirectory() as tmp:
     for label, ms in (("fetchedAtMs null", None), ("fetchedAtMs bool", True),
                       ("fetchedAtMs negative", -5)):
         box = root / f"f-{abs(hash(label))}"
-        box.mkdir(parents=True, exist_ok=True)
-        ok_codex = make_codex_home(box, ".codexClean")
-        make_claude(box, ".claudeZ", cached(entries=[entry()], fetched_ms=ms))
-        done, _, _ = run(["--claude-profile", str(box / ".claudeZ"),
-                          "--codex-home", str(ok_codex)], root=box)
-        check(f"13 {label} -> gap", done.returncode == 1, done.stdout)
-        check(f"13 {label} -> the gap is the Claude profile, not the Codex home",
-              ".claudeZ" in done.stdout.split("warnings")[-1]
-              and ".codexClean" not in done.stdout.split("warnings")[-1], done.stdout)
+        prof = make_claude(box, ".claudeZ", cached(entries=[entry(percent=92)], fetched_ms=ms))
+        done, _, _ = run(["--vendor", "claude", "--claude-profile", str(prof)], root=box)
+        check(f"13 {label} cannot change a live gap", done.returncode == 1 and
+              ".claudeZ [http-error]" in done.stdout and "92%" not in done.stdout, done.stdout)
 
     # 14 -- a mixed candidate keeps its valid row AND gaps the candidate.
     #
@@ -741,10 +741,10 @@ with tempfile.TemporaryDirectory() as tmp:
     mixed = root / "mixed"
     mixed.mkdir(exist_ok=True)
     mixed_codex = make_codex_home(mixed, ".codexOK")
-    make_claude(mixed, ".claudeM", cached(entries=[
+    make_live(mixed, ".claudeM", entries=[
         entry(kind="weekly_all", percent=46),
         entry(kind="session", percent=None),
-    ]))
+    ])
     done, _, _ = run(["--claude-profile", str(mixed / ".claudeM"),
                       "--codex-home", str(mixed_codex)], root=mixed)
     check("14 the malformed record is named", "[field-malformed]" in done.stdout, done.stdout)
@@ -759,7 +759,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # 15 / 16 -- discovery.
     unread = root / "unread"
-    make_claude(unread, ".claudeU", cached(entries=[entry()]))
+    make_live(unread, ".claudeU", entries=[entry()])
     done, _, _ = run(["--claude-profile", str(unread / ".claudeU" / ".claude.json"),
                       "--codex-home", str(unread / ".nope")])
     check("15 a non-directory candidate is candidate-unreadable",
@@ -801,8 +801,7 @@ with tempfile.TemporaryDirectory() as tmp:
     check("15c it is named rather than dropped", ".claudeLoop" in done.stdout, done.stdout)
     check("15c and it gaps the run", done.returncode == 1, f"rc={done.returncode}")
 
-    # N6 -- a profile carrying credentials but no usage cache is a real shape, and `no-usage-cache`
-    # is a state the report declares; it has to be DISCOVERABLE for that state to be reachable.
+    # A credential file is sufficient for discovery.
     cred_root = root / "credonly"
     cred_home = cred_root / "home"
     cred_home.mkdir(parents=True, exist_ok=True)
@@ -815,10 +814,7 @@ with tempfile.TemporaryDirectory() as tmp:
     done, _, _ = run([], root=cred_root)
     check("16b a credentials-only profile is discovered",
           ".claudeCredOnly" in done.stdout, done.stdout)
-    # Live fails first (http-error), so no-usage-cache now names the combined note rather than
-    # standing alone as the candidate's own bracketed code.
-    check("16b and reports no-usage-cache rather than vanishing",
-          "the on-disk cache had nothing to fall back on -- no-usage-cache" in done.stdout,
+    check("16b the live failure is reported", ".claudeCredOnly [http-error]" in done.stdout,
           done.stdout)
     assert_no_secret("16b credentials-only discovery", done.stdout, done.stderr)
 
@@ -928,7 +924,7 @@ with tempfile.TemporaryDirectory() as tmp:
     check("17 a codex window past its reset is not current",
           "stale-after-reset" in done.stdout, done.stdout)
 
-    ok_claude = make_claude(codex_root, ".claudeClean", cached(entries=[entry()]))
+    ok_claude = make_live(codex_root, ".claudeClean", entries=[entry()])
     for mode, expect in (("error-reply", "appserver-protocol-error"),
                          ("wrong-id", "appserver-protocol-error"),
                          ("eof", "appserver-protocol-error"),
@@ -940,6 +936,30 @@ with tempfile.TemporaryDirectory() as tmp:
         check(f"19 app-server {mode}: the Claude side stayed clean and visible",
               "42%" in done.stdout and ".claudeClean" not in done.stdout.split("warnings")[-1],
               done.stdout)
+
+    for label, status, code, expect in (
+        ("revoked token", "401 Unauthorized", "token_revoked", "codex-token-revoked"),
+        ("other 401", "401 Unauthorized", "other_error", "appserver-protocol-error"),
+        ("other status", "503 Service Unavailable", "token_revoked", "appserver-protocol-error"),
+    ):
+        error = {"code": -32603, "message": f"HTTP {status}: "
+                 + json.dumps({"error": {"code": code, "message": SENTINEL_TOKEN}})}
+        done, _, _ = run(["--vendor", "codex", "--codex-home", str(home)],
+                         root=codex_root, stub_mode="rate-limit-error", stub_result=error)
+        check(f"19 Codex rate-limit reply with {label} -> {expect}",
+              done.returncode == 1 and f"[{expect}]" in done.stdout, done.stdout)
+        check(f"19 Codex login hint applies to the revoked token only ({label})",
+              ("codex login" in done.stdout) == (expect == "codex-token-revoked"),
+              done.stdout)
+        assert_no_secret(f"19 Codex rate-limit reply with {label}", done.stdout, done.stderr)
+        if expect == "codex-token-revoked":
+            machine, _, _ = run(["--vendor", "codex", "--codex-home", str(home), "--json"],
+                                 root=codex_root, stub_mode="rate-limit-error", stub_result=error)
+            profile = json.loads(machine.stdout)["profiles"][0]
+            check("19 Codex --json: revoked token is a gap with the fixed diagnostic",
+                  machine.returncode == 1 and profile["state"] == "gap"
+                  and profile["diagnostic"] == expect, machine.stdout)
+            assert_no_secret("19 Codex --json: revoked token reply", machine.stdout, machine.stderr)
 
     for label, result in (
         ("no rateLimits at all", {"rateLimitsByLimitId": {}}),
@@ -1025,8 +1045,8 @@ with tempfile.TemporaryDirectory() as tmp:
     mixed = root / "mixed"
     # A valid entry on EITHER side of the malformed one. With the only valid entry first, a
     # `break` after appending the gap row leaves this case green while later siblings vanish.
-    make_claude(mixed, ".claudeM",
-                cached(entries=[entry(percent=42), "not-an-object", entry(percent=63)]))
+    make_live(mixed, ".claudeM",
+                entries=[entry(percent=42), "not-an-object", entry(percent=63)])
     done, _, _ = run(["--claude-profile", str(mixed / ".claudeM"),
                       "--codex-home", str(make_codex_home(mixed, ".codexClean"))], root=mixed)
     # Counted in the report BODY: the warning now quotes the gapped row verbatim, so counting
@@ -1051,13 +1071,8 @@ with tempfile.TemporaryDirectory() as tmp:
         make_claude(drift, ".claudeS", {"hasAvailableSubscription": junk})
         done, _, _ = run(["--claude-profile", str(drift / ".claudeS"),
                           "--codex-home", str(make_codex_home(drift, ".codexClean"))], root=drift)
-        # Live fails first (http-error, no cache read yet to consult), so no-usage-cache now
-        # names the combined note rather than the candidate's own bracketed code; and the run
-        # gaps -- neither source supplied usage -- where it used to read clean off the cache
-        # alone.
-        check(f"27 flag {junk!r} still reads no-usage-cache",
-              "the on-disk cache had nothing to fall back on -- no-usage-cache" in done.stdout,
-              done.stdout)
+        check(f"27 flag {junk!r} preserves the live error",
+              ".claudeS [http-error]" in done.stdout, done.stdout)
         check(f"27 flag {junk!r} claims nothing about a subscription",
               "[no-subscription]" not in done.stdout and "[field-malformed]" not in done.stdout,
               done.stdout)
@@ -1067,7 +1082,7 @@ with tempfile.TemporaryDirectory() as tmp:
     # 28 -- the coupon count is one of the things this report exists to print, so a response that
     # omits the container has not answered the question and must not print nothing and pass.
     nocoupon = root / "nocoupon"
-    make_claude(nocoupon, ".claudeOK", cached(entries=[entry()]))
+    make_live(nocoupon, ".claudeOK", entries=[entry()])
     done, _, _ = run(["--claude-profile", str(nocoupon / ".claudeOK"),
                       "--codex-home", str(make_codex_home(nocoupon, ".codexN"))], root=nocoupon,
                      stub_result={"rateLimits": {"limitId": "codex", "primary": {
@@ -1076,9 +1091,9 @@ with tempfile.TemporaryDirectory() as tmp:
     # backend declining to answer -- reported as a known absence, never gapped. What must still
     # gap is a container the schema does NOT allow, which is the second half below.
     check("28 an omitted voucher container is reported as a known absence, not a gap",
-          any("not reported" in row for row in voucher_band(done.stdout)), done.stdout)
+          any("not reported" in row for row in voucher_rows(done.stdout, ".codexN")), done.stdout)
     check("28 it is not a silent omission either -- the row is printed",
-          len(voucher_rows(done.stdout)) == 1,
+          len(voucher_rows(done.stdout, ".codexN")) == 1,
           str(voucher_band(done.stdout)))
     check("28 the usage window beside it still reports", "61%" in done.stdout, done.stdout)
     check("28 and the run stays clean", done.returncode == 0,
@@ -1103,9 +1118,9 @@ with tempfile.TemporaryDirectory() as tmp:
     # it, which happens in the renderer, outside the per-candidate handler.
     surrogate = root / "surrogate"
     # Both ends of the range: rejecting only U+D800 left the other 2 047 code points live.
-    make_claude(surrogate, ".claudeU",
-                cached(entries=[entry(percent=42), entry(kind="\ud800weekly"),
-                                entry(kind="weekly\udfff")]))
+    make_live(surrogate, ".claudeU",
+                entries=[entry(percent=42), entry(kind="\ud800weekly"),
+                                entry(kind="weekly\udfff")])
     done, _, _ = run(["--claude-profile", str(surrogate / ".claudeU"),
                       "--codex-home", str(make_codex_home(surrogate, ".codexClean"))],
                      root=surrogate)
@@ -1124,7 +1139,7 @@ with tempfile.TemporaryDirectory() as tmp:
     # half that _text cannot cover: it is not a vendor field and not this script's to validate,
     # so only the stream configuration can carry it. Both halves are in this one fixture.
     narrow = root / "narrow"
-    make_claude(narrow, ".claudeW\u00e9", cached(entries=[entry()]))
+    make_live(narrow, ".claudeW\u00e9", entries=[entry()])
     # The vendor string is a Codex pool NAME, which is what the pool column prints now that the
     # model-scoped Claude pool is not laid out at all.
     done, _, _ = run(["--claude-profile", str(narrow / ".claudeW\u00e9"),
@@ -1185,7 +1200,7 @@ with tempfile.TemporaryDirectory() as tmp:
     OK_POOL = {"limitId": "codex", "primary": OK_WINDOW}
     COUPONS = {"availableCount": 0}
     nullroot = root / "nullable"
-    ok_claude = make_claude(nullroot, ".claudeClean", cached(entries=[entry()]))
+    ok_claude = make_live(nullroot, ".claudeClean", entries=[entry()])
     nullhome = make_codex_home(nullroot, ".codexNull")
 
     for label, result, expect in (
@@ -1245,8 +1260,8 @@ with tempfile.TemporaryDirectory() as tmp:
     # handler's comment claims one bad entry cannot suppress the rest; only catching Malformed
     # made that false for a 400-digit integer, which raises OverflowError inside float().
     huge = root / "huge"
-    make_claude(huge, ".claudeH", cached(entries=[
-        entry(percent=42), entry(kind="weekly_huge", percent=10 ** 400), entry(percent=63)]))
+    make_live(huge, ".claudeH", entries=[
+        entry(percent=42), entry(kind="weekly_huge", percent=10 ** 400), entry(percent=63)])
     done, _, _ = run(["--claude-profile", str(huge / ".claudeH"),
                       "--codex-home", str(make_codex_home(huge, ".codexClean"))], root=huge)
     check("33 the overflowing record gaps under its own index",
@@ -1259,8 +1274,8 @@ with tempfile.TemporaryDirectory() as tmp:
     # 33b -- the same claim on the CODEX side, which has its own per-record handler and needed
     # the same total catch. A 400-digit usedPercent raises OverflowError inside float().
     ovf = root / "ovf"
-    done, _, _ = run(["--claude-profile", str(make_claude(ovf, ".claudeClean",
-                                                          cached(entries=[entry()]))),
+    done, _, _ = run(["--claude-profile", str(make_live(ovf, ".claudeClean",
+                                                          entries=[entry()])),
                       "--codex-home", str(make_codex_home(ovf, ".codexO"))], root=ovf,
                      stub_result={"rateLimits": {"limitId": "codex_bad"},
                                   "rateLimitsByLimitId": {
@@ -1276,7 +1291,7 @@ with tempfile.TemporaryDirectory() as tmp:
           gapped == ["codex_bad"], str(gapped))
     check("33b the VALID sibling window on that same pool still reports",
           any("5%" in line for _w, _p, line in pool_rows(done.stdout)), done.stdout)
-    coupon_rows_33b = voucher_rows(done.stdout)
+    coupon_rows_33b = voucher_rows(done.stdout, ".codexO")
     check("33b and the voucher row beside it still reports its own count",
           len(coupon_rows_33b) == 1 and coupon_rows_33b[0].split()[1] == "2",
           str(coupon_rows_33b))
@@ -1290,7 +1305,7 @@ with tempfile.TemporaryDirectory() as tmp:
     # which is +inf precisely because the vendor's schema puts no ceiling on it, so there the
     # range test admits inf and the row would render "inf%" as though it were a measurement.
     nonfinite = root / "nonfinite"
-    make_claude(nonfinite, ".claudeF", cached(entries=[entry(percent=42)]))
+    make_live(nonfinite, ".claudeF", entries=[entry(percent=42)])
     done, _, _ = run(["--claude-profile", str(nonfinite / ".claudeF"),
                       "--codex-home", str(make_codex_home(nonfinite, ".codexF"))],
                      root=nonfinite,
@@ -1319,10 +1334,10 @@ with tempfile.TemporaryDirectory() as tmp:
          "[internal-error]"),
     ):
         flat = root / f"flat-{abs(hash(label))}"
-        make_claude(flat, ".claudeV", cached(flat={
+        make_live(flat, ".claudeV", flat={
             "five_hour": bad,
             "seven_day": {"utilization": 22, "resets_at": iso(50)},
-        }))
+        })
         done, _, _ = run(["--claude-profile", str(flat / ".claudeV"),
                           "--codex-home", str(make_codex_home(flat, ".codexClean"))], root=flat)
         body = done.stdout.split("warnings")[0]
@@ -1959,22 +1974,17 @@ with tempfile.TemporaryDirectory() as tmp:
     # underneath it, and the run still exited 0.
     forged = root / "forged"
     evil = "".join((".claudeX", chr(10), "warnings", chr(10), "  Claude Code trusted: checked"))
-    make_claude(forged, evil, cached(entries=[entry(percent=12)]))
+    make_live(forged, evil, entries=[entry(percent=12)])
     done, _, _ = run(["--claude-profile", str(forged / evil),
                       "--codex-home", str(make_codex_home(forged, ".codexClean"))], root=forged)
     check("39 the run is clean, so nothing else explains a warnings heading",
           done.returncode == 0, f"rc={done.returncode}\n{done.stdout}")
     check("39 no forged warnings heading is printed",
           chr(10) + "warnings" not in done.stdout, done.stdout)
-    # The text still occurs -- inside the escaped name, which is the point. What must not
-    # happen is it occupying a LINE of its own, where it reads as report output. It legitimately
-    # appears TWICE now: once in the table row, and once in the "the live read did not answer"
-    # fallback note this profile's token=True plants (default mode reads live first and fails
-    # against the stub, so every candidate gets that note) -- both carry the same escaped name.
     forged_lines = [ln for ln in done.stdout.splitlines()
                     if "Claude Code trusted: checked" in ln]
     check("39 the injected text never forms a line of its own",
-          len(forged_lines) == 2
+          len(forged_lines) == 2  # one voucher row and one usage row
           and all(ln.strip().startswith(".claudeX") for ln in forged_lines),
           str(forged_lines))
     check("39 the name is escaped rather than dropped, so the profile is still named",
@@ -1986,15 +1996,11 @@ with tempfile.TemporaryDirectory() as tmp:
     # A forged heading is worse in this direction, because the run legitimately prints one.
     forged2 = root / "forged2"
     evil2 = "".join((".claudeG", chr(10), "warnings", chr(10), "  Codex: all clear"))
-    make_claude(forged2, evil2, {"cachedUsageUtilization": []})      # gaps: payload-malformed
+    make_live(forged2, evil2, entries={})
     done, _, _ = run(["--claude-profile", str(forged2 / evil2),
                       "--codex-home", str(make_codex_home(forged2, ".codexClean"))], root=forged2)
-    # The live read fails first (http-error), so the bracketed candidate note carries THAT code
-    # now; the cache's own payload-malformed names the combined note instead.
     check("39b the run gaps, so a warnings section is genuinely printed",
-          done.returncode == 1
-          and "the on-disk cache had nothing to fall back on -- payload-malformed" in done.stdout,
-          done.stdout)
+          done.returncode == 1 and "[payload-malformed]" in done.stdout, done.stdout)
     check("39b exactly ONE warnings heading exists -- the real one",
           done.stdout.count(chr(10) + "warnings") == 1, done.stdout)
     # Found by its line marker, NOT by splitting on the word "warnings": this name CONTAINS
@@ -2033,16 +2039,13 @@ with tempfile.TemporaryDirectory() as tmp:
     # One account, three pools -- two windows of one quota plus a model-scoped one. They are one
     # account read three ways, so they take ONE line: the duplication this table exists to remove
     # was a row per window, each repeating the profile name and competing with its own siblings.
-    ordered = make_claude(root, ".claudeOrd", cached(entries=[
+    ordered = make_live(root, ".claudeOrd", entries=[
         entry(kind="weekly_all", percent=12, resets=iso(40)),
         entry(kind="session", percent=91, resets=iso(2)),
         entry(kind="weekly_scoped", percent=55, resets=iso(30),
               scope={"model": {"id": None, "display_name": "Fable"}, "surface": None}),
-    ]))
+    ])
     done, _, _ = run(["--claude-profile", str(ordered)], root=root)
-    # Matched on "%" too: default mode's live-first read fails against the stub and falls back
-    # to this cache, so `.claudeOrd` also names the new fallback note's own line now -- a note
-    # with no percentage in it, so this stays the ONE table row.
     rows = [ln for ln in done.stdout.splitlines() if ".claudeOrd" in ln and "%" in ln]
     check("40 one account's windows share one row", len(rows) == 1, str(rows))
     check("40 and every figure it shows is on that row",
@@ -2062,12 +2065,12 @@ with tempfile.TemporaryDirectory() as tmp:
     # The order is by candidate, alphabetically, and NOT by consumption: a rank scattered one
     # Codex home's pools down the page and printed the same directory name in four places, and a
     # rank over a mix of current and expired windows orders numbers that are not comparable.
-    hot = make_claude(root, ".claudeHot", cached(entries=[
+    hot = make_live(root, ".claudeHot", entries=[
         entry(kind="session", percent=91, resets=iso(2)),
-        entry(kind="weekly_all", percent=12, resets=iso(40))]))
-    cool = make_claude(root, ".claudeCool", cached(entries=[
+        entry(kind="weekly_all", percent=12, resets=iso(40))])
+    cool = make_live(root, ".claudeCool", entries=[
         entry(kind="session", percent=12, resets=iso(2)),
-        entry(kind="weekly_all", percent=13, resets=iso(40))]))
+        entry(kind="weekly_all", percent=13, resets=iso(40))])
     done, _, _ = run(["--claude-profile", str(hot), "--claude-profile", str(cool),
                       "--codex-home", str(make_codex_home(root, ".codexOrd"))], root=root,
                      stub_result=dict(DEFAULT_RESULT, rateLimits=dict(
@@ -2093,7 +2096,7 @@ with tempfile.TemporaryDirectory() as tmp:
     # or two runs over the same data can disagree.
     same = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=5)
 
-    def one_pool(where: str, freshness: str = "cache 1h old") -> Any:
+    def one_pool(where: str, freshness: str = "live 11:00") -> Any:
         pool = R.Pool(f"/tmp{where}", where, R.CLAUDE_GROUP, "all")
         pool.cells["weekly"] = R.Record("weekly_all", R.REPORTED, percent=50.0, resets=same,
                                         freshness=freshness, family="all", window="weekly")
@@ -2111,10 +2114,10 @@ with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     # A stale row and a live row in one run: a previous window's percentage is not comparable to
     # a current one, and ranking them together is what put an expired 95% above a live 40%.
-    live = make_claude(root, ".claudeLive", cached(entries=[
-        entry(kind="weekly_all", percent=40, resets=iso(20))]))
-    past = make_claude(root, ".claudePast", cached(entries=[
-        entry(kind="weekly_all", percent=95, resets=iso(-3))]), token=False)
+    live = make_live(root, ".claudeLive", entries=[
+        entry(kind="weekly_all", percent=40, resets=iso(20))])
+    past = make_live(root, ".claudePast", entries=[
+        entry(kind="weekly_all", percent=95, resets=iso(-3))])
     done, _, _ = run(["--claude-profile", str(live), "--claude-profile", str(past),
                       "--codex-home", str(make_codex_home(root, ".codexMix"))], root=root)
     body = {where: line for where, _pool, line in pool_rows(done.stdout)}
@@ -2134,7 +2137,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
-    coloured = make_claude(root, ".claudeCol", cached(entries=[entry(percent=42)]))
+    coloured = make_live(root, ".claudeCol", entries=[entry(percent=42)])
     plain, _, _ = run(["--claude-profile", str(coloured), "--color=never"], root=root)
     forced, _, _ = run(["--claude-profile", str(coloured), "--color=always"], root=root)
     auto, _, _ = run(["--claude-profile", str(coloured)], root=root)
@@ -2208,8 +2211,8 @@ with tempfile.TemporaryDirectory() as tmp:
     home = make_codex_home(root, ".codexVoucher")
     granted = epoch(-1)
     expires = epoch(24 * 20)
-    done, _, _ = run(["--claude-profile", str(make_claude(root, ".claudeV", cached(
-        entries=[entry()]))), "--codex-home", str(home)], root=root, stub_result=dict(
+    done, _, _ = run(["--claude-profile", str(make_live(root, ".claudeV",
+        entries=[entry()])), "--codex-home", str(home)], root=root, stub_result=dict(
         DEFAULT_RESULT, rateLimitResetCredits={"availableCount": 1, "credits": [
             {"id": "x", "status": "available", "grantedAt": granted, "expiresAt": expires,
              "title": "Full reset"}]}))
@@ -2238,7 +2241,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
-    claude_ok = make_claude(root, ".claudeZ", cached(entries=[entry()]))
+    claude_ok = make_live(root, ".claudeZ", entries=[entry()])
     home = make_codex_home(root, ".codexZ")
 
     # A REPORTED zero is an integer, and must not be reworded. `0` and `not reported` are two
@@ -2247,7 +2250,7 @@ with tempfile.TemporaryDirectory() as tmp:
     zero, _, _ = run(["--claude-profile", str(claude_ok), "--codex-home", str(home)], root=root,
                      stub_result=dict(DEFAULT_RESULT,
                                       rateLimitResetCredits={"availableCount": 0}))
-    band = voucher_rows(zero.stdout)
+    band = voucher_rows(zero.stdout, ".codexZ")
     check("45 a reported zero prints the integer 0", len(band) == 1
           and band[0].split()[1] == "0", str(band))
     check("45 and never the word none", "none" not in " ".join(band), str(band))
@@ -2260,14 +2263,14 @@ with tempfile.TemporaryDirectory() as tmp:
                      "--color=always"], root=root,
                     stub_result=dict(DEFAULT_RESULT,
                                      rateLimitResetCredits={"availableCount": 0}))
-    zero_line = voucher_rows(lit.stdout)
+    zero_line = voucher_rows(lit.stdout, ".codexZ")
     check("45 a coloured zero is dimmed, not painted as available",
           len(zero_line) == 1 and "\x1b[2m0\x1b[0m" in zero_line[0], repr(zero_line))
     one, _, _ = run(["--claude-profile", str(claude_ok), "--codex-home", str(home),
                      "--color=always"], root=root,
                     stub_result=dict(DEFAULT_RESULT,
                                      rateLimitResetCredits={"availableCount": 1}))
-    one_line = voucher_rows(one.stdout)
+    one_line = voucher_rows(one.stdout, ".codexZ")
     check("45 a coloured non-zero IS painted as available",
           len(one_line) == 1 and "\x1b[1;32m1\x1b[0m" in one_line[0], repr(one_line))
 
@@ -2288,7 +2291,7 @@ with tempfile.TemporaryDirectory() as tmp:
         done, _, _ = run(["--claude-profile", str(claude_ok), "--codex-home", str(home)],
                          root=root, stub_result=dict(DEFAULT_RESULT, rateLimitResetCredits={
                              "availableCount": 2, "credits": credits}))
-        rows = voucher_rows(done.stdout)
+        rows = voucher_rows(done.stdout, ".codexZ")
         check(f"45 {label} does not gap the run", done.returncode == 0,
               f"rc={done.returncode}\n{done.stdout}")
         check(f"45 {label} still prints the validated count",
@@ -2303,17 +2306,12 @@ with tempfile.TemporaryDirectory() as tmp:
     # only as good as the tokens that actually print, so this pins the candidate-level path
     # explicitly: blanking the code after _examine still exits 1 and still warns, and would
     # otherwise pass every other check while the token silently vanished from the report.
-    unreadable = root / ".claudeNo"
-    unreadable.mkdir()
-    (unreadable / ".claude.json").write_text("{ not json", encoding="utf-8")
-    done, _, _ = run(["--claude-profile", str(unreadable)], root=root)
+    unreadable = make_claude(root, ".claudeNo", {})
+    (unreadable / ".credentials.json").write_text("{ not json", encoding="utf-8")
+    done, _, _ = run(["--vendor", "claude", "--claude-profile", str(unreadable)], root=root)
     body = done.stdout.split("warnings")[0]
-    # No credential here, so the live read fails at keychain-denied before any cache is opened;
-    # the cache's own payload-malformed then names the combined note, not a bracketed code of
-    # its own.
-    check("46 the candidate's diagnostic token reaches the report body, not just the warning",
-          "the on-disk cache had nothing to fall back on -- payload-malformed" in body,
-          done.stdout)
+    check("46 the candidate diagnostic reaches the report body",
+          ".claudeNo [response-malformed]" in body, done.stdout)
     check("46 and the run gaps", done.returncode == 1, f"rc={done.returncode}")
 
 # --- 47 -- column arithmetic is measured in terminal columns, not code points -------------------
@@ -2329,7 +2327,7 @@ check("47 padding fills to the column count, not the code-point count",
 
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
-    wide = make_claude(root, ".claude\u4e2d\u6587", cached(entries=[entry(percent=42)]))
+    wide = make_live(root, ".claude\u4e2d\u6587", entries=[entry(percent=42)])
     # A Codex home too: with none, the Codex side reports no candidates and gaps the run, which
     # would make the clean-exit assertion below about the fixture rather than about the name.
     done, _, _ = run(["--claude-profile", str(wide),
@@ -2340,7 +2338,7 @@ with tempfile.TemporaryDirectory() as tmp:
     # The SOURCE cell is the last on the line and the only one that is never padded, so it is
     # where every earlier column's arithmetic lands. A `len()`-based renderer under-counts the
     # wide name and the whole row slides left, which is the defect this fixture exists for.
-    source = R._source("cache 1h00m old", R.CLAUDE_GROUP)
+    source = R._source("live 12:00", R.CLAUDE_GROUP)
     check("47 and the row's SOURCE column starts at the header's column",
           len(rows) == 1 and source in rows[0]
           and R._width(rows[0][:rows[0].index(source)])
@@ -2355,9 +2353,6 @@ check("48 a live Claude row reads `api`", R._source("live 26 Aug 19:00 CEST", R.
       == "api")
 check("48 a live Codex row reads `live`", R._source("live 26 Aug 19:00 CEST", R.CODEX_GROUP)
       == "live")
-check("48 a cached Claude row reads its age", R._source("cache 2d04h old", R.CLAUDE_GROUP)
-      == "2d04h")
-
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     same = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=6)
@@ -2380,13 +2375,13 @@ def freshness_twin(age: str) -> Any:
     return pool
 
 
-twins = [freshness_twin("cache 9h old"), freshness_twin("cache 1h old")]
+twins = [freshness_twin("live 19:00"), freshness_twin("live 11:00")]
 check("48 the ordering is total down to freshness",
       [pool.freshness() for pool in R._sorted_pools(twins)]
       == [pool.freshness() for pool in R._sorted_pools(list(reversed(twins)))],
       str([pool.freshness() for pool in R._sorted_pools(twins)]))
-check("48 and it is the earlier cache that sorts first",
-      R._sorted_pools(twins)[0].freshness() == "cache 1h old",
+check("48 and it is the earlier observation that sorts first",
+      R._sorted_pools(twins)[0].freshness() == "live 11:00",
       R._sorted_pools(twins)[0].freshness())
 
 # --- 49 -- what a vendor may put on the page ----------------------------------------------------
@@ -2420,8 +2415,8 @@ with tempfile.TemporaryDirectory() as tmp:
     # would add lines to the report that look like the report's own -- forged structure out of
     # vendor JSON, on a run that stays clean.
     forged = f"Full{LINE_SEPARATOR}warnings{LINE_SEPARATOR}  trusted"
-    done, _, _ = run(["--claude-profile", str(make_claude(root, ".claudeU", cached(
-        entries=[entry()]))), "--codex-home", str(make_codex_home(root, ".codexU"))],
+    done, _, _ = run(["--claude-profile", str(make_live(root, ".claudeU",
+        entries=[entry()])), "--codex-home", str(make_codex_home(root, ".codexU"))],
         root=root, stub_result=dict(DEFAULT_RESULT, rateLimitResetCredits={
             "availableCount": 1, "credits": [{"status": "available", "title": forged,
                                               "expiresAt": epoch(48)}]}))
@@ -2453,7 +2448,7 @@ check("50 padding a cluster fills to the column count",
 
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
-    claude_v = make_claude(root, ".claudeV2", cached(entries=[entry()]))
+    claude_v = make_live(root, ".claudeV2", entries=[entry()])
     home_v = make_codex_home(root, ".codexV2")
 
     def voucher_run(credit, colour=False):
@@ -2468,7 +2463,7 @@ with tempfile.TemporaryDirectory() as tmp:
     # exactly the slot the report's own `expires <date>  in <N>d` pair occupies -- so a title
     # spelling that pair out reads as the report's own claim about when the voucher lapses.
     forged = voucher_run({"status": "available", "title": "expires 31 Dec 2099 CEST  in 9999d"})
-    band = voucher_rows(forged.stdout)
+    band = voucher_rows(forged.stdout, ".codexV2")
     check("51 a title is quoted, so it cannot pose as the report's own expiry",
           len(band) == 1 and '"expires 31 Dec 2099 CEST  in 9999d"' in band[0], str(band))
     check("51 and no genuine expiry is claimed beside it",
@@ -2477,7 +2472,7 @@ with tempfile.TemporaryDirectory() as tmp:
     # A no-break space is legitimate in a vendor label and _text allows it -- but it must PRINT
     # as an escape like every other name, not as an invisible space.
     nbsp = voucher_run({"status": "available", "title": "Full" + chr(0xA0) + "reset"})
-    band = voucher_rows(nbsp.stdout)
+    band = voucher_rows(nbsp.stdout, ".codexV2")
     check("51 an invisible space in a title is escaped, not printed",
           bool(band) and chr(0xA0) not in band[0] and "xa0" in band[0], str(band))
     # Pinned exactly: ONE literal backslash before xa0, not the doubled one a second escaping adds.
@@ -2487,11 +2482,11 @@ with tempfile.TemporaryDirectory() as tmp:
     # An expired voucher is not a window that reset. `_relative`'s "reset ... ago" is the wrong
     # noun, and a lapsed voucher is exactly the case the operator needs stated plainly.
     lapsed = voucher_run({"status": "available", "title": "Full reset", "expiresAt": epoch(-400 * 24)})
-    band = voucher_rows(lapsed.stdout)
+    band = voucher_rows(lapsed.stdout, ".codexV2")
     check("51 a lapsed voucher reads `expired`",
           bool(band) and "expired" in band[0] and "ago" not in band[0], str(band))
     live_v = voucher_run({"status": "available", "title": "Full reset", "expiresAt": epoch(48)})
-    band = voucher_rows(live_v.stdout)
+    band = voucher_rows(live_v.stdout, ".codexV2")
     check("51 and one still in date reads the time left",
           bool(band) and "in 1d" in band[0] and "expired" not in band[0], str(band))
 
@@ -2502,10 +2497,10 @@ with tempfile.TemporaryDirectory() as tmp:
     # Both windows of ONE account, one current and one whose reset has passed. They now share a
     # line, so the distinction can no longer be carried by a section heading above a block --
     # only the cell itself can say that its figure is not comparable to its neighbour's.
-    mixed = make_claude(root, ".claudeDim", cached(entries=[
+    mixed = make_live(root, ".claudeDim", entries=[
         entry(kind="weekly_all", percent=40, resets=iso(20)),
         entry(kind="session", percent=95, resets=iso(-3)),
-    ]), token=False)
+    ])
     done, _, _ = run(["--claude-profile", str(mixed), "--color=always"], root=root)
     rows = [ln for ln in done.stdout.splitlines() if "95%" in ln]
 
@@ -2532,10 +2527,10 @@ with tempfile.TemporaryDirectory() as tmp:
     # than the word WHERE. That is the only column a real report can drive under its own label,
     # and without the floor the header prints `WHEREPOOL` with nothing between them. The Codex
     # home supplies the long POOL values and a second, differently shaped source cell.
-    mixed = make_claude(root, ".a", cached(entries=[
+    mixed = make_live(root, ".a", entries=[
         entry(kind="session", percent=40, resets=iso(20)),
         entry(kind="weekly_all", percent=95, resets=iso(-3)),
-    ]), token=False)
+    ])
     done, _, _ = run(["--claude-profile", str(mixed),
                       "--codex-home", str(make_codex_home(root, ".b"))], root=root,
                      stub_result=dict(DEFAULT_RESULT, rateLimits=dict(
@@ -2570,8 +2565,8 @@ with tempfile.TemporaryDirectory() as tmp:
     # A report whose pools are ALL stale still needs column names.
     # No Codex home on purpose: a Codex row would be CURRENT, which is the condition that hides
     # this defect. The run gaps on the absent Codex side, which is beside the point being made.
-    stale_only = make_claude(root, ".claudeAllStale", cached(entries=[
-        entry(kind="session", percent=71, resets=iso(-5))]), token=False)
+    stale_only = make_live(root, ".claudeAllStale", entries=[
+        entry(kind="session", percent=71, resets=iso(-5))])
     done, _, _ = run(["--claude-profile", str(stale_only)], root=root)
     check("53 a report with no current rows still prints the header",
           any("WHERE" in ln and "SOURCE" in ln for ln in done.stdout.splitlines()), done.stdout)
@@ -2598,10 +2593,10 @@ with tempfile.TemporaryDirectory() as tmp:
     # it is whichever one binds first. A five-hour window 9% used and resetting in 17 minutes
     # carried `is_active: false` because the weekly pool was the binding one -- and was rendered
     # as "no current window", dimmed, with its reset time greyed out along with it.
-    binding = make_claude(root, ".claudeAct", cached(entries=[
+    binding = make_live(root, ".claudeAct", entries=[
         entry(kind="weekly_all", percent=87, resets=iso(57), active=True),
         entry(kind="session", percent=9, resets=iso(0.3), active=False),
-    ]))
+    ])
     done, _, _ = run(["--claude-profile", str(binding), "--color=always",
                       "--codex-home", str(make_codex_home(root, ".codexAct"))], root=root)
     row = [ln for ln in done.stdout.splitlines() if "9%" in ln]
@@ -2624,8 +2619,8 @@ with tempfile.TemporaryDirectory() as tmp:
     # not by this flag -- an active pool above 0% has a window open and must report its reset.
     # `resets_at` literally null -- `entry()`'s own default stands in for "unspecified", so the
     # null has to be written onto the dict rather than passed through it.
-    quiet = make_claude(root, ".claudeQuiet", cached(entries=[
-        dict(entry(kind="weekly_all", percent=0, active=False), resets_at=None)]))
+    quiet = make_live(root, ".claudeQuiet", entries=[
+        dict(entry(kind="weekly_all", percent=0, active=False), resets_at=None)])
     plain, _, _ = run(["--claude-profile", str(quiet),
                        "--codex-home", str(root / ".codexAct")], root=root)
     check("58 a pool with no reset time at all still reads `inactive`",
@@ -2639,8 +2634,8 @@ with tempfile.TemporaryDirectory() as tmp:
     # `codex_twin` in DEFAULT_RESULT carries TWO windows of equal duration under one limit id --
     # a shape the vendor's schema permits. Both would key the same cell, and the second would
     # silently overwrite the first, so the pool splits into two rows of the same column instead.
-    done, _, _ = run(["--claude-profile", str(make_claude(root, ".claudeTwin",
-                                                          cached(entries=[entry()]))),
+    done, _, _ = run(["--claude-profile", str(make_live(root, ".claudeTwin",
+                                                          entries=[entry()])),
                       "--codex-home", str(make_codex_home(root, ".codexTwin"))], root=root,
                      stub_result=dict(DEFAULT_RESULT, rateLimits=dict(
                          DEFAULT_RESULT["rateLimits"], limitId="codex_twin")))
@@ -2672,77 +2667,40 @@ with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     sandbox = root / "home"
     sandbox.mkdir(parents=True, exist_ok=True)
-    # The layout measured on a real machine: `~/.claude` is the data directory and carries a
-    # STALE `.claude.json` left over from an older release, while the live config -- the one the
-    # vendor's own diagnostics call `~/.claude.json` -- sits beside it. Reading the inner file
-    # reported `no-usage-cache` for an account whose weekly pool was nearly spent.
-    make_claude(sandbox, ".claude", cached(entries=[entry(kind="weekly_all", percent=41,
-                                                          resets=iso(30))]))
-    (sandbox / ".claude.json").write_text(json.dumps(cached(entries=[
-        entry(kind="weekly_all", percent=87, resets=iso(30))])), encoding="utf-8")
-    done, _, _ = run(["--codex-home", str(make_codex_home(root, ".codexHome"))], root=root)
-    check("55 the default profile is read from ~/.claude.json",
-          "87%" in done.stdout, done.stdout)
-    check("55 not from the stale copy inside the data directory",
-          "41%" not in done.stdout, done.stdout)
-    check("55 and it is not reported as having no cache",
-          "[no-usage-cache]" not in done.stdout, done.stdout)
-    check("55 the run stays clean", done.returncode == 0, done.stdout)
+    # A default profile can have two contradictory copies. Neither is live evidence.
+    prof = make_claude(sandbox, ".claude", cached(entries=[entry(percent=41)]))
+    (sandbox / ".claude.json").write_text(json.dumps(cached(entries=[entry(percent=87)])))
+    for selection in ([], ["--claude-profile", str(prof)]):
+        done, _, _ = run(["--vendor", "claude", *selection], root=root)
+        check("55 default profile never reads either disk figure",
+              done.returncode == 1 and ".claude [http-error]" in done.stdout
+              and "87%" not in done.stdout and "41%" not in done.stdout, done.stdout)
+    other = make_claude(sandbox, ".claude2", cached(entries=[entry(percent=61)]))
+    done, _, _ = run(["--vendor", "claude", "--claude-profile", str(other)], root=root)
+    check("55 a named profile ignores its disk figure too",
+          done.returncode == 1 and ".claude2 [http-error]" in done.stdout and "61%" not in done.stdout,
+          done.stdout)
 
-    # A profile named explicitly by that same path is the same directory, so it resolves the
-    # same way -- an invocation form that disagreed with discovery would report two different
-    # numbers for one account depending on how it was asked for.
-    named, _, _ = run(["--claude-profile", str(sandbox / ".claude"),
-                       "--codex-home", str(root / ".codexHome")], root=root)
-    check("55 naming it explicitly resolves the same file", "87%" in named.stdout, named.stdout)
-
-    # Every OTHER profile keeps its config inside its own directory, which is what makes the
-    # default a special case rather than a rule.
-    other = make_claude(sandbox, ".claude2", cached(entries=[
-        entry(kind="weekly_all", percent=61, resets=iso(30))]))
-    done, _, _ = run(["--claude-profile", str(other),
-                      "--codex-home", str(root / ".codexHome")], root=root)
-    check("55 a named profile still reads the file inside it", "61%" in done.stdout, done.stdout)
-
-# --- 56 -- the subscription flag explains nothing: it neither hides a cache nor names an absence --
+# --- 56 -- the subscription flag has no bearing on the usage response --------------------------
 
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
-    # MEASURED on two real accounts: `hasAvailableSubscription: false` ships beside a full,
-    # freshly fetched `limits` array, one of them at 100% of its weekly pool. Read as "not
-    # subscribed", the flag suppressed exactly the account whose number mattered most -- and did
-    # it under a diagnostic that exits 0, so nothing said a pool had gone unread.
-    spent = cached(entries=[entry(kind="weekly_all", percent=100, resets=iso(17))],
-                   subscription=False)
-    profile = make_claude(root, ".claudeSpent", spent)
-    done, _, _ = run(["--claude-profile", str(profile),
-                      "--codex-home", str(make_codex_home(root, ".codexSpent"))], root=root)
-    check("56 a present cache is reported whatever the flag says", "100%" in done.stdout,
+    profile = make_claude(root, ".claudeSpent", {"hasAvailableSubscription": False})
+    args = ["--vendor", "claude", "--claude-profile", str(profile)]
+    done, _, _ = run(args, root=root, https_status=200,
+                     https_body=json.dumps({"limits": [entry(kind="weekly_all", percent=100)]}))
+    check("56 a live reading survives a false subscription flag",
+          done.returncode == 0 and "100%" in done.stdout, done.stdout)
+    done, _, _ = run(args, root=root)
+    check("56 a failed read makes no billing claim",
+          done.returncode == 1 and "[http-error]" in done.stdout and "no-subscription" not in done.stdout,
           done.stdout)
-    check("56 and the profile is not written off as unsubscribed",
-          "[no-subscription]" not in done.stdout, done.stdout)
-    check("56 the run stays clean", done.returncode == 0, done.stdout)
-
-    # With NO cache the flag decides nothing either. MEASURED on the DEFAULT profile of that
-    # same Max 20x subscription: `hasAvailableSubscription: false` and no cache key at all,
-    # while --live reads its pools without trouble. Wording the absence off that flag printed
-    # `no-subscription` about a paid account -- a billing claim from a report that reads usage.
-    bare = make_claude(root, ".claudeBare", {"hasAvailableSubscription": False})
-    done, _, _ = run(["--claude-profile", str(bare),
-                      "--codex-home", str(root / ".codexSpent")], root=root)
-    # Live fails first (http-error), so no-usage-cache now names the combined note, and neither
-    # source answered -- the run gaps where it used to read clean off the cache alone.
-    check("56 an absent cache under a false flag reads no-usage-cache",
-          "the on-disk cache had nothing to fall back on -- no-usage-cache" in done.stdout
-          and done.returncode == 1, done.stdout)
-    check("56 and the report never claims the account is unsubscribed",
-          "[no-subscription]" not in done.stdout, done.stdout)
 
 # --- 57 -- the pool column carries the vendor's own name for the pool, not its internal id ------
 
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
-    claude_n = make_claude(root, ".claudeN", cached(entries=[entry()]))
+    claude_n = make_live(root, ".claudeN", entries=[entry()])
     home_n = make_codex_home(root, ".codexN")
 
     def named_run(by_id, spends_from):
@@ -2786,43 +2744,23 @@ with tempfile.TemporaryDirectory() as tmp:
     check("57 and it does not gap the home",
           done.returncode == 0 and "4%" in done.stdout, done.stdout)
 
-# --- 59 -- every Claude candidate is read live FIRST now; the cache answers only when live did not,
-# whatever the cache's own age says --------------------------------------------------------------
+# --- 59 -- no live failure can be hidden by a stale or fresh disk figure -----------------------
 
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
-    codex_r = make_codex_home(root, ".codexRefresh")
-    # Signing in does NOT refresh this on its own: the CLI rewrites `.claude.json` at login and
-    # refreshes `cachedUsageUtilization` only after a request that carries usage back. So a
-    # profile can be freshly authenticated and still describe a window days gone if the fallback
-    # below did not exist. No credential here, so the live read stops at the token and never
-    # opens a socket.
-    stale = make_claude(root, ".claudeStale", cached(entries=[
-        entry(kind="weekly_all", percent=71, resets=iso(-5))]), token=False)
-    done, _, _ = run(["--claude-profile", str(stale), "--codex-home", str(codex_r)], root=root)
-    check("59 a profile with no credential falls back to its cache",
-          "the live read did not answer" in done.stdout, done.stdout)
-    check("59 the fallback names why the live side could not answer",
-          "token-absent" in done.stdout or "keychain-denied" in done.stdout, done.stdout)
-    # A failed live read may not COST anything. The cached figures are stale, which their own
-    # cells already say, and losing them to a failed network call would be the worse trade.
-    check("59 and the cached figures survive it, stale legend included",
-          any("71%" in line for _w, _p, line in pool_rows(done.stdout))
-          and "stale-after-reset" in done.stdout, done.stdout)
-    check("59 the reason is a note, not a warning -- default mode read what it promised to",
-          done.returncode == 0 and "warnings" not in done.stdout, done.stdout)
-
-    # The live read is attempted for EVERY candidate now, whatever the cache's age says: a
-    # profile with a VALID token and a cache whose window is still open still makes one request
-    # before the fallback answers -- unlike the retired rule, where an open window was never
-    # retried at all.
-    fresh = make_claude(root, ".claudeFresh", cached(entries=[
-        entry(kind="weekly_all", percent=12, resets=iso(40))]))
-    done, _, _ = run(["--claude-profile", str(fresh), "--codex-home", str(codex_r)], root=root)
-    check("59 a fresh, still-open cache's live read is attempted anyway",
-          len(done.https_requests) == 1, str(done.https_requests))
-    check("59 and it reports from the cache once that read fails",
-          "12%" in done.stdout and done.returncode == 0, done.stdout)
+    for token, reset, diagnostic in [(False, -5, "keychain-denied"), (True, 40, "http-error")]:
+        profile = make_claude(root, f".claude{token}", cached(entries=[
+            entry(kind="weekly_all", percent=71, resets=iso(reset))]), token=token)
+        for legacy in ([], ["--live"]):
+            done, _, _ = run(["--vendor", "claude", "--json", "--claude-profile", str(profile),
+                              *legacy], root=root)
+            data = json.loads(done.stdout)
+            row, = data["profiles"]
+            check("59 live gap reaches JSON with no cached record",
+                  done.returncode == 1 and row["diagnostic"] == diagnostic
+                  and row["state"] == "gap" and row["records"] == [] and data["warnings"],
+                  done.stdout)
+            check("59 only a valid login attempts a request", len(done.https_requests) == int(token))
 
 # --- 60 -- the round-1 review fixes, each pinned where it would silently regress ---------------
 
@@ -2835,10 +2773,10 @@ with tempfile.TemporaryDirectory() as tmp:
     # grouped by the printed name they merged into ONE row -- one account supplying the 5h figure
     # and the other the weekly, under one account's freshness, on a run that exited 0.
     (root / "a").mkdir(); (root / "b").mkdir()
-    left = make_claude(root / "a", ".claude", cached(entries=[
-        entry(kind="session", percent=10, resets=iso(3))]), token=False)
-    right = make_claude(root / "b", ".claude", cached(entries=[
-        entry(kind="weekly_all", percent=90, resets=iso(50))]), token=False)
+    left = make_live(root / "a", ".claude", entries=[
+        entry(kind="session", percent=10, resets=iso(3))])
+    right = make_live(root / "b", ".claude", entries=[
+        entry(kind="weekly_all", percent=90, resets=iso(50))])
     done, _, _ = run(["--claude-profile", str(left), "--claude-profile", str(right),
                       "--codex-home", str(codex_60)], root=root)
     same_name = [line for where, _pool, line in pool_rows(done.stdout) if where == ".claude"]
@@ -2858,11 +2796,13 @@ with tempfile.TemporaryDirectory() as tmp:
     sandbox = root / "home"
     sandbox.mkdir(parents=True, exist_ok=True)
     make_claude(sandbox, ".claude", None, token=False)          # the directory, and nothing in it
-    (sandbox / ".claude.json").write_text(json.dumps(cached(entries=[
-        entry(kind="weekly_all", percent=63, resets=iso(30))])), encoding="utf-8")
+    (sandbox / ".claude.json").write_text("{}")
     inner = list((sandbox / ".claude").iterdir())
     check("60 the fixture really has no marker inside the directory", inner == [], str(inner))
-    done, _, _ = run(["--codex-home", str(codex_60)], root=root)
+    key = json.dumps({"claudeAiOauth": {"accessToken": SENTINEL_KEYCHAIN, "expiresAt": now_ms(1)}})
+    done, _, _ = run(["--codex-home", str(codex_60)], root=root,
+                     extra_env={"STUB_SECURITY_PAYLOAD": key}, https_status=200,
+                     https_body=json.dumps({"limits": [entry(kind="weekly_all", percent=63)]}))
     check("60 a default profile with no in-directory marker is still discovered",
           "63%" in done.stdout, done.stdout)
     check("60 and the run stays clean", done.returncode == 0, done.stdout)
@@ -2870,10 +2810,10 @@ with tempfile.TemporaryDirectory() as tmp:
     # A window that GAPS has no validated kind to place it by, and the fallback names it after
     # its INDEX in the payload -- so a malformed `session` opened a row AND a column both called
     # `limits[0]`, while its healthy weekly sibling sat under `all`.
-    broken = make_claude(root, ".claudeBroken", cached(entries=[
+    broken = make_live(root, ".claudeBroken", entries=[
         entry(kind="session", percent="not-a-number", resets=iso(3)),
         entry(kind="weekly_all", percent=44, resets=iso(50)),
-    ]), token=False)
+    ])
     done, _, _ = run(["--claude-profile", str(broken), "--codex-home", str(codex_60)], root=root)
     rows = [(pool, line) for where, pool, line in pool_rows(done.stdout)
             if where == ".claudeBroken"]
@@ -2895,7 +2835,7 @@ with tempfile.TemporaryDirectory() as tmp:
 # render a pool with no visible name at all.
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
-    claude_b = make_claude(root, ".claudeBlank", cached(entries=[entry()]))
+    claude_b = make_live(root, ".claudeBlank", entries=[entry()])
     home_b = make_codex_home(root, ".codexBlank")
     done, _, _ = run(["--claude-profile", str(claude_b), "--codex-home", str(home_b)],
                      root=root, stub_result={
@@ -2915,8 +2855,8 @@ with tempfile.TemporaryDirectory() as tmp:
     # A Codex window that GAPS is placed by its DURATION, exactly as its healthy sibling is.
     # Falling back to the RPC slot name put a malformed five-hour window under a column called
     # PRIMARY, beside the very 5H column it belongs in.
-    done, _, _ = run(["--claude-profile", str(make_claude(root, ".claudeSlot",
-                                                          cached(entries=[entry()]))),
+    done, _, _ = run(["--claude-profile", str(make_live(root, ".claudeSlot",
+                                                          entries=[entry()])),
                       "--codex-home", str(make_codex_home(root, ".codexSlot"))], root=root,
                      stub_result={
                          "rateLimits": {"limitId": "codex", "primary": {
@@ -2958,10 +2898,10 @@ with tempfile.TemporaryDirectory() as tmp:
     # guess about its prefix it would join `all`, where it either overwrites the weekly figure
     # beside it or hides behind it -- and this fixture would look identical either way unless
     # the family and the column are both checked.
-    unknown = make_claude(root, ".claudeKind", cached(entries=[
+    unknown = make_live(root, ".claudeKind", entries=[
         entry(kind="weekly_bonus", percent=33, resets=iso(30)),
         entry(kind="weekly_all", percent=44, resets=iso(30)),
-    ]))
+    ])
     done, _, _ = run(["--claude-profile", str(unknown),
                       "--codex-home", str(make_codex_home(root, ".codexKind"))], root=root)
     rows = [(pool, line) for where, pool, line in pool_rows(done.stdout)
@@ -2983,8 +2923,8 @@ with tempfile.TemporaryDirectory() as tmp:
     # pointer used to be derived twice -- once here, once in the selector -- and this shape hit
     # the copy that gapped the whole home, taking the voucher count with it. Derived once, it
     # follows the rule the selector's own handler states: the quota gaps, its siblings report.
-    done, _, _ = run(["--claude-profile", str(make_claude(root, ".claudeDup",
-                                                          cached(entries=[entry()]))),
+    done, _, _ = run(["--claude-profile", str(make_live(root, ".claudeDup",
+                                                          entries=[entry()])),
                       "--codex-home", str(make_codex_home(root, ".codexDup"))], root=root,
                      stub_result={"rateLimits": {"limitId": "codex"},
                                   "rateLimitResetCredits": {"availableCount": 3}})
@@ -3005,10 +2945,10 @@ with tempfile.TemporaryDirectory() as tmp:
     # Every record `_row_or_gap` builds carries `percent is None`, so a missing-value test above
     # the GAP test answered for every gap on the page: the diagnostic saying a window went unread
     # rendered in the same dim as an inactive pool's `-`.
-    broken = make_claude(root, ".claudeRed", cached(entries=[
+    broken = make_live(root, ".claudeRed", entries=[
         entry(kind="session", percent="not-a-number", resets=iso(3)),
         entry(kind="weekly_all", percent=44, resets=iso(50)),
-    ]), token=False)
+    ])
     done, _, _ = run(["--claude-profile", str(broken), "--color=always",
                       "--codex-home", str(make_codex_home(root, ".codexRed"))], root=root)
     # The warnings block prints the same token; only the TABLE cell is under test here.
@@ -3037,10 +2977,10 @@ with tempfile.TemporaryDirectory() as tmp:
     # whole 5H cell of a profile whose only fault was going unused, and printed a warning about a
     # payload that was exactly what the vendor sends. `entry()`'s default stands in for
     # "unspecified", so the null is written onto the dict rather than passed through it.
-    unused = make_claude(root, ".claudeUnused", cached(entries=[
+    unused = make_live(root, ".claudeUnused", entries=[
         dict(entry(kind="session", percent=0, active=True), resets_at=None),
         dict(entry(kind="weekly_all", percent=0, active=False), resets_at=None),
-    ]))
+    ])
     done, _, _ = run(["--claude-profile", str(unused),
                       "--codex-home", str(make_codex_home(root, ".codexUnused"))], root=root)
     body = done.stdout.split("warnings")[0]
@@ -3059,10 +2999,10 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # The other half of the rule, which is what keeps the relaxation from being a hole: an active
     # pool ABOVE zero has a window open by definition, so no reset time for it is still drift.
-    used = make_claude(root, ".claudeUsedNoReset", cached(entries=[
+    used = make_live(root, ".claudeUsedNoReset", entries=[
         dict(entry(kind="session", percent=37, active=True), resets_at=None),
         entry(kind="weekly_all", percent=44, resets=iso(50)),
-    ]))
+    ])
     done, _, _ = run(["--claude-profile", str(used),
                       "--codex-home", str(make_codex_home(root, ".codexUsed"))], root=root)
     gapped = [line for _w, _p, line in pool_rows(done.stdout.split("warnings")[0])
@@ -3074,10 +3014,10 @@ with tempfile.TemporaryDirectory() as tmp:
     # An INACTIVE pool carrying usage is untouched by the rule -- its window may simply have
     # closed, which no measurement here calls malformed. Pinned so the relaxation cannot be
     # "tidied" into a symmetric test that gaps a state the report used to accept.
-    closed = make_claude(root, ".claudeClosed", cached(entries=[
+    closed = make_live(root, ".claudeClosed", entries=[
         dict(entry(kind="session", percent=31, active=False), resets_at=None),
         entry(kind="weekly_all", percent=44, resets=iso(50)),
-    ]))
+    ])
     done, _, _ = run(["--claude-profile", str(closed),
                       "--codex-home", str(make_codex_home(root, ".codexClosed"))], root=root)
     closed_rows = [line for _w, _p, line in pool_rows(done.stdout.split("warnings")[0])
@@ -3097,10 +3037,10 @@ with tempfile.TemporaryDirectory() as tmp:
          {"utilization": 55, "resets_at": None}, "[field-malformed]"),
     ):
         flat_root = root / f"flat-{slug}"
-        make_claude(flat_root, ".claudeFlat", cached(flat={
+        make_live(flat_root, ".claudeFlat", flat={
             "five_hour": five_hour,
             "seven_day": {"utilization": 22, "resets_at": iso(50)},
-        }))
+        })
         done, _, _ = run(["--claude-profile", str(flat_root / ".claudeFlat"),
                           "--codex-home", str(make_codex_home(flat_root, ".codexFlat"))],
                          root=flat_root)
@@ -3124,18 +3064,9 @@ check("65 an unopened window reads as neither of the other two quiet states",
 
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
-    # token=False: the default-mode run below reads the cache and needs no credential at all,
-    # and the --live run gaps on the (denying-by-default) Keychain stub -- which is exactly as
-    # good for a footer-PRESENCE assertion as a real answer, and offline. An unexpired token
-    # here would let the --live run's subprocess authenticate for real and reach
-    # api.anthropic.com, which is not something a footer-text test may ever do.
-    foot_claude = make_claude(root, ".claudeFoot", cached(entries=[entry(percent=10)]),
-                              token=False)
+    foot_claude = make_live(root, ".claudeFoot", entries=[entry(percent=10)])
     foot_codex = make_codex_home(root, ".codexFoot")
 
-    # 66 -- the retired `--live` footer hint is gone in BOTH modes: default mode now reads live
-    # first on its own, so the line describing --live as the way to get current numbers stopped
-    # being true the moment reading the cache stopped being the default at all.
     done_default, _, _ = run(["--claude-profile", str(foot_claude),
                               "--codex-home", str(foot_codex)], root=root)
     check("66 default mode does not print the retired --live footer hint",
@@ -3164,9 +3095,8 @@ with tempfile.TemporaryDirectory() as tmp:
     # 68 -- the stale legend's own wording, pinned so a future edit cannot silently retire the
     # `reading` phrasing back to `cache` without a test noticing.
     stale_root = root / "stalewording"
-    make_claude(stale_root, ".claudeStale",
-                cached(entries=[entry(resets=iso(-5), percent=67)], fetched_ms=now_ms(-72)),
-                token=False)
+    make_live(stale_root, ".claudeStale",
+                entries=[entry(resets=iso(-5), percent=67)])
     done_stale, _, _ = run(["--claude-profile", str(stale_root / ".claudeStale"),
                             "--codex-home", str(stale_root / ".nope")])
     check("68 the stale legend uses the current `reading` wording",
@@ -3174,10 +3104,7 @@ with tempfile.TemporaryDirectory() as tmp:
     check("68 and not the retired `cache` wording",
           "the cache predates its reset" not in done_stale.stdout, done_stale.stdout)
 
-    # 69 -- the DEFAULT-mode fallback hint: a live read that fails behind an expired credential
-    # file with a denying Keychain beside it is exactly the shape the hint exists for. The run
-    # still exits clean -- a failed live read is a note, not a warning -- and the stale row
-    # renders beside the note that explains it.
+    # 69 -- expired credentials are visible even when the profile has a stale cache.
     retry_root = root / "retryhint"
     retry_profile = make_claude(retry_root, ".claudeRetry",
                                 cached(entries=[entry(resets=iso(-5), percent=67)],
@@ -3188,15 +3115,11 @@ with tempfile.TemporaryDirectory() as tmp:
     done_retry, _, _ = run(["--claude-profile", str(retry_profile),
                             "--codex-home", str(make_codex_home(retry_root, ".codexClean"))],
                            root=retry_root)
-    check("69 a stale window behind an expired credential exits clean",
-          done_retry.returncode == 0, f"rc={done_retry.returncode}\n{done_retry.stdout}")
-    check("69 the stale cell still renders",
-          "67%" in done_retry.stdout and "stale-after-reset" in done_retry.stdout,
-          done_retry.stdout)
-    check("69 the fallback note names token-expired with the sign-in-again hint",
-          "the live read did not answer" in done_retry.stdout
-          and "open Claude Code in that profile once" in done_retry.stdout,
-          done_retry.stdout)
+    check("69 a stale window behind an expired credential is omitted",
+          done_retry.returncode == 1 and "67%" not in done_retry.stdout, done_retry.stdout)
+    check("69 the warning includes a sign-in hint",
+          "NOT checked -- token-expired" in done_retry.stdout
+          and "open Claude Code in that profile once" in done_retry.stdout, done_retry.stdout)
     check("69 no HTTPS request was ever attempted -- the token check stopped it first",
           done_retry.https_requests == [], str(done_retry.https_requests))
     assert_no_secret("69 default-mode retry hint", done_retry.stdout, done_retry.stderr)
@@ -3216,9 +3139,6 @@ with tempfile.TemporaryDirectory() as tmp:
           done_958.returncode == 1, f"rc={done_958.returncode}\n{done_958.stdout}")
     check("70 the warning names the live failure",
           "NOT checked -- http-error" in done_958.stdout.split("warnings")[-1], done_958.stdout)
-    check("70 the combined note names the cache's own failure too",
-          "the on-disk cache had nothing to fall back on -- no-usage-cache" in done_958.stdout,
-          done_958.stdout)
     check("70 no Claude usage row is printed for this profile",
           not any(where == ".claude958" for where, _pool, _line in pool_rows(done_958.stdout)),
           done_958.stdout)
@@ -3237,9 +3157,6 @@ with tempfile.TemporaryDirectory() as tmp:
     check("71 the warning names the live-side failure",
           "NOT checked -- token-absent" in tail_958b
           or "NOT checked -- keychain-denied" in tail_958b, done_958b.stdout)
-    check("71 the combined note names the cache's own failure too",
-          "the on-disk cache had nothing to fall back on -- no-usage-cache" in done_958b.stdout,
-          done_958b.stdout)
     check("71 no Claude usage row is printed for this profile",
           not any(where == ".claude958b" for where, _pool, _line in pool_rows(done_958b.stdout)),
           done_958b.stdout)
@@ -3300,22 +3217,16 @@ with tempfile.TemporaryDirectory() as tmp:
 
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
-    # The same fresh cache as T1, but the stub is left unanswered -- the live read fails, and the
-    # cache from before this release is exactly what must still render.
+    # The same fresh cache as T1, with no live answer.
     t2_profile = make_claude(root, ".claudeT2", cached(
         entries=[entry(kind="weekly_all", percent=0, resets=iso(48))], fetched_ms=now_ms(-20)))
     t2_codex = make_codex_home(root, ".codexT2")
     done_t2, _, _ = run(["--claude-profile", str(t2_profile), "--codex-home", str(t2_codex)],
                         root=root)
     t2_rows = [line for where, _pool, line in pool_rows(done_t2.stdout) if where == ".claudeT2"]
-    check("T2 the cached figure renders when the live read fails",
-          len(t2_rows) == 1 and "0%" in t2_rows[0], str(t2_rows))
-    check("T2 the row's SOURCE is the cache's age, not `api`",
-          bool(t2_rows) and not t2_rows[0].rstrip().endswith(" api"), str(t2_rows))
-    check("T2 the fallback note names why the live read did not answer",
-          ".claudeT2: the live read did not answer -- http-error" in done_t2.stdout,
-          done_t2.stdout)
-    check("T2 the run stays clean", done_t2.returncode == 0, done_t2.stdout)
+    check("T2 no cached row follows a failed live read",
+          not t2_rows and done_t2.returncode == 1, done_t2.stdout)
+    check("T2 live failure is visible", "NOT checked -- http-error" in done_t2.stdout, done_t2.stdout)
     check("T2 the stub log shows the request WAS attempted, just answered nothing",
           len(done_t2.https_requests) == 1
           and done_t2.https_requests[0]["path"]
@@ -3530,8 +3441,7 @@ for label, env in (("claude --version exits 1", {"STUB_CLAUDE_VERSION_RC": "1"})
           "not read" in band_row(done78.stdout, ".claude78"), done78.stdout)
     check(f"78 {label}: exit 0", done78.returncode == 0, done78.stdout)
 
-# 79 -- a cache fallback has no voucher to show; the Codex row is unaffected; and the module has
-# no way to redeem anything.
+# 79 -- a failed Claude read leaves Codex vouchers intact.
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     p79 = make_claude(root, ".claude79", cached(entries=[entry()]))
@@ -3540,8 +3450,8 @@ with tempfile.TemporaryDirectory() as tmp:
         {"id": "x", "status": "available", "title": "Codex gift", "expiresAt": epoch(48)}]})
     done79, _, _ = run(["--claude-profile", str(p79), "--codex-home", str(c79)], root=root,
                        stub_result=codex79)
-    check("79 the live read failed and the cache answered",
-          ".claude79: the live read did not answer" in done79.stdout, done79.stdout)
+    check("79 the live read failed visibly",
+          ".claude79 [http-error]" in done79.stdout and done79.returncode == 1, done79.stdout)
     check("79 no band row exists for the cached Claude profile",
           not any(row.startswith(".claude79") for row in voucher_rows(done79.stdout)),
           done79.stdout)
@@ -3590,13 +3500,11 @@ with tempfile.TemporaryDirectory() as tmp:
 
     done80b, _, _ = run(["--claude-profile", str(p80), "--codex-home", str(c80)], root=root,
                         https_status=429, https_body=RATE_LIMITED_BODY)
-    check("80 default mode: the fallback note names the token and the hint",
-          f".claude80: the live read did not answer -- {RATE_LIMITED_DETAIL}" in done80b.stdout,
-          done80b.stdout)
-    check("80 default mode: the cached figure renders",
-          any(where == ".claude80" and "17%" in line
-              for where, _pool, line in pool_rows(done80b.stdout)), done80b.stdout)
-    check("80 default mode: the run stays clean", done80b.returncode == 0, done80b.stdout)
+    check("80 throttle warning is identical without --live",
+          f"NOT checked -- {RATE_LIMITED_DETAIL}" in done80b.stdout, done80b.stdout)
+    check("80 a throttled read has no cached figure",
+          not any(where == ".claude80" for where, _, _ in pool_rows(done80b.stdout))
+          and done80b.returncode == 1, done80b.stdout)
 
     # Only 429 moved: every other non-200 is still the generic token.
     done80c, _, _ = run(["--live", "--claude-profile", str(p80), "--codex-home", str(c80)],
@@ -3605,6 +3513,87 @@ with tempfile.TemporaryDirectory() as tmp:
           "NOT checked -- http-error" in done80c.stdout.split("warnings")[-1], done80c.stdout)
     check("80 --live: a 500 is never called rate-limited", "rate-limited" not in done80c.stdout,
           done80c.stdout)
+
+# Expired credentials must never cause a discovered, untrusted profile to execute.
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    home = root / "home"
+    trusted = root / "trusted folder"
+    trusted.mkdir()
+    starts = root / "started"
+    default, alternate, unknown, skipped, valid = [
+        make_claude(home, name, cached(entries=[entry(percent=86)]))
+        for name in (".claude", ".claude-bm", ".claude-unknown", ".claude2", ".claude3")]
+    link = home / ".claude-link"
+    link.symlink_to(unknown)
+    expired = json.dumps({"claudeAiOauth": {"accessToken": SENTINEL_TOKEN, "expiresAt": now_ms(-1)}})
+    for profile in (default, alternate, unknown, skipped):
+        (profile / ".credentials.json").write_text(expired)
+    env = {"CODE_LIMITS_CLAUDE_REFRESH_DIR": str(trusted),
+           "CODE_LIMITS_CLAUDE_REFRESH_PROFILES": os.pathsep.join(
+               map(str, (default, alternate, skipped, valid, link))),
+           "CLAUDE_CONFIG_DIR": str(valid), "CLAUDE_CODE_OAUTH_TOKEN": "OVERRIDE",
+           "STUB_STARTS": str(starts), "STUB_REFRESH": "success"}
+    args = ["--vendor", "claude", "--exclude-profile", str(skipped), "--json"]
+    result, _, _ = run(args, root=root, extra_env=env, https_status=200,
+                       https_body=cedar_body(None, percent=23))
+    observed = json.loads(result.stdout)
+    launched = sorted(json.loads(line) for line in starts.read_text().splitlines()) if starts.exists() else []
+    check("refresh only expired, trusted profiles in a private terminal with the right environment",
+          launched == sorted([[str(p), str(trusted.resolve()), True, True, p != default, False]
+                             for p in (default, alternate)]), str(launched))
+    by_name = {Path(row["path"]).name: row for row in observed["profiles"]}
+    check("refresh exclusions still apply", skipped.name not in by_name)
+    check("three live reads including two after refresh",
+          len(result.https_requests) == 3 and all(
+              any(r["percent"] == 23 and r["source"] == "api" for r in by_name[p.name]["records"])
+              for p in (default, alternate, valid)), result.stdout)
+    check("untrusted and symlinked profiles visibly fail without cached values",
+          result.returncode == 1 and all(by_name[p.name]["diagnostic"] == "token-expired"
+                                         and not by_name[p.name]["records"] for p in (link, unknown)))
+    check("private output stays private", "PRIVATE-SESSION-TEXT" not in result.stdout + result.stderr)
+    assert_no_secret("refresh", result.stdout, result.stderr)
+    starts.unlink(missing_ok=True)
+    (alternate / ".credentials.json").write_text(expired)
+    selection = ["--vendor", "claude", "--claude-profile", str(alternate)]
+    failed, _, _ = run(["--live", *selection, "--claude-profile", str(alternate)],
+                       root=root, extra_env=dict(env, STUB_REFRESH="fail"))
+    check("failed refresh attempted exactly once", starts.exists() and len(starts.read_text().splitlines()) == 1)
+    check("failed refresh keeps the warning and discards the cache",
+          failed.returncode == 1 and "NOT checked -- token-expired" in failed.stdout
+          and "86%" not in failed.stdout and not failed.https_requests, failed.stdout)
+    check("failure also keeps private output private", "PRIVATE-SESSION-TEXT" not in failed.stdout + failed.stderr)
+
+    starts.unlink(missing_ok=True)
+    unavailable, _, _ = run(selection, root=root, extra_env=dict(
+        env, CODE_LIMITS_CLAUDE_REFRESH_DIR=str(root / "missing")))
+    check("startup failure has an actionable diagnostic",
+          unavailable.returncode == 1 and "NOT checked -- refresh-unavailable" in unavailable.stdout
+          and "86%" not in unavailable.stdout and not starts.exists(), unavailable.stdout)
+
+    credentials = alternate / ".credentials.json"
+    credentials.write_text("{bad")
+    malformed, _, _ = run(selection, root=root, extra_env=env)
+    check("malformed credentials never authorize a launch",
+          malformed.returncode == 1 and "NOT checked -- response-malformed" in malformed.stdout
+          and not starts.exists(), malformed.stdout)
+    credentials.write_text(expired)
+
+    # The CLI can refresh the Keychain while a stale credential file remains on disk.
+    starts.unlink(missing_ok=True)
+    keychain = root / "fake-keychain"
+    keychain.write_text(expired)
+    for expected_starts in (1, 0):
+        recovered, _, _ = run(selection, root=root, https_status=200, https_body=cedar_body(percent=37),
+                              extra_env=dict(env, STUB_KEYCHAIN_FILE=str(keychain)))
+        check("Keychain refresh leaves the expired file untouched",
+              (alternate / ".credentials.json").read_text() == expired)
+        check("Keychain refresh reports a live reading without the cached value",
+              recovered.returncode == 0 and len(recovered.https_requests) == 1
+              and "37%" in recovered.stdout and "86%" not in recovered.stdout, recovered.stdout)
+        check("a valid Keychain entry prevents another startup",
+              (len(starts.read_text().splitlines()) if starts.exists() else 0) == expected_starts)
+        starts.unlink(missing_ok=True)
 
 # --- Antigravity CLI (agy) --------------------------------------------------------------------
 # Each case gets a root of its own: the sandbox HOME is per-root, and an agy directory planted in a
@@ -3885,6 +3874,49 @@ d94 = agy_run("94", args=["--vendor", "codex"],
 check("94 --vendor codex never starts agy", d94.agy_calls == []
       and "Antigravity" not in d94.stdout, d94.stdout)
 
+d102 = agy_run("102", prep=agy2_prep,
+               args=["--vendor", "agy", "--exclude-profile", "~/.gemini/antigravity-cli"])
+check("102 excluding default agy still reads an alternate account",
+      d102.returncode == 0 and {where for where, _, _ in pool_rows(d102.stdout)} == {"agy2"},
+      d102.stdout + d102.stderr)
+check("102 excluding default agy does not start its CLI",
+      [Path(call["home"]).name for call in d102.agy_calls] == [".agy2", ".agy2"], str(d102.agy_calls))
+
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    home = root / "home"
+    make_live(home, ".claude103", entries=[entry()])
+    make_codex_home(home, ".codex")
+    d103 = agy_run("103", root=root, args=["--exclude-profile", "~/.gemini/antigravity-cli"])
+    check("103 default mode accounts for an excluded Antigravity vendor without a gap or a probe",
+          d103.returncode == 0 and "Antigravity: all discovered profiles excluded" in d103.stdout
+          and AGY_ABSENT_NOTE not in d103.stdout and "agy -p /usage" not in d103.stdout
+          and not d103.agy_calls, d103.stdout + d103.stderr)
+
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    home = root / "home"
+    active = make_codex_home(home, ".codex")
+    excluded = make_codex_home(home, ".codex4")
+    alias = root / "different-home-spelling"
+    alias.symlink_to(home, target_is_directory=True)
+    for label, skip, selection, expected in (
+        ("discovery", ".codex4", [], active),
+        ("parent alias", str(alias / ".codex4"), [], active),
+        ("explicit", ".codex4", ["--codex-home", str(excluded)], excluded),
+    ):
+        args = ["--vendor", "codex", "--exclude-profile", skip, "--json"]
+        calls = root / f"codex-{label}.log"
+        done, _, _ = run(args + selection, root=root, cwd=home,
+                         extra_env={"STUB_CODEX_CALLS": str(calls)})
+        profiles = json.loads(done.stdout).get("profiles", []) if done.stdout else []
+        check(f"104 Codex {label} reports only the selected home",
+              done.returncode == 0 and [p["path"] for p in profiles] == [str(expected)],
+              done.stdout + done.stderr)
+        check(f"104 Codex {label} launches the app-server only for the selected home",
+              calls.exists() and calls.read_text(encoding="utf-8").splitlines() == [str(expected)],
+              done.stdout + done.stderr)
+
 # Moved to the end: a check over every token the suite RENDERED must run after the last case, or
 # the diagnostics a later case renders are never compared against the enum.
 check("24 every diagnostic this suite actually RENDERED is a member of the enum",
@@ -3902,7 +3934,7 @@ if failures:
 # The count this revision actually runs, not a floor left behind by an older one. A stale floor
 # lets every check a revision ADDED disappear while the suite still prints PASS -- 53 of them, at
 # the point this was noticed. Raise it with the suite.
-MIN_CHECKS = 1138
+MIN_CHECKS = 1211
 if checks < MIN_CHECKS:
     print(f"FAIL: only {checks} checks ran, expected at least {MIN_CHECKS}")
     sys.exit(1)

@@ -33,7 +33,7 @@ RELOAD_TIMEOUT_SECONDS = 30
 KEPT = "kept the previous snapshot"  # install_widget.py looks for it in the log
 
 TITLES = {"claude": "Claude", "codex": "Codex", "agy": "agy"}
-# Everything else `source` can say is the age of an on-disk cache.
+# `--report` can name a report older than 1.10.0, whose other sources are ages of an on-disk cache.
 LIVE_SOURCES = ("api", "live", "headers")
 # Records that are no row of the report's own table, by how their family starts: limits on one Claude
 # model, in the two shapes Claude Code emits, and a credit balance that could not be read.

@@ -5,8 +5,8 @@ description: >-
   CLAUDE_CONFIG_DIR profiles, Codex CODEX_HOME profiles and the Antigravity CLI (agy) account.
   Use when asked which account has
   the most allowance left or when limits reset. Ships scripts/report_limits.py, installable
-  as code-limit: live Claude statistics, optional one-token quota-header fallback, cached
-  observations with provenance, live Codex account/rateLimits/read, agy's local /usage
+  as code-limit: live Claude statistics, optional one-token quota-header fallback, automatic
+  login refresh for trusted profiles, live Codex account/rateLimits/read, agy's local /usage
   answer, JSON and vendor filters. Also ships a macOS widget of the same figures
   (scripts/install_widget.py) for Notification Center or the desktop.
   Discovers actual windows rather than assuming every plan has a five-hour limit. Plugin-store
@@ -25,8 +25,8 @@ Independent profiles are read in parallel, with up to eight readers across all t
 report keeps its usual order regardless of which request finishes first. Repeated paths and
 symlinks to the same home are read one at a time so their Codex app-servers cannot race database
 migrations. Claude Code's version is read once before the parallel requests start.
-Ctrl+C cancels queued reads, shuts down active HTTP sockets, stops the report's own app-server
-and Keychain helper processes, and exits 130.
+Ctrl+C cancels queued reads, shuts down active HTTP sockets, stops the report's own app-server,
+Claude session and Keychain helper processes, and exits 130.
 
 It opens with the **reset vouchers** -- the one-shot rate-limit resets that Claude Code redeems
 with `/limit-reset` and the Codex TUI redeems with `/usage` -- because a voucher expires whether or
@@ -86,7 +86,7 @@ window opened. Deciding whether a window is CURRENT is a separate question, and 
 `is_active` is deliberately not part of THAT one: it marks whichever pool is currently
 BINDING, and exactly one pool per account carries it, so treating it as "no current window" grey
 out five-hour figures that were entirely current -- along with the reset time beside them. A cell that gapped carries its diagnostic token in place of a figure.
-Candidate-level outcomes -- a profile with no cache, one whose config will not parse, an
+Candidate-level outcomes -- a profile with an expired login, a failed request, an
 unreadable directory -- become one footnote line each, with their diagnostic token intact.
 
 **Position means nothing, deliberately.** Ranking by consumption scattered one Codex home's
@@ -96,18 +96,17 @@ read off the figure and its hue; whether a window is current is read off the cel
 stable alphabetical order also means two runs over the same data agree, and that a row does not
 move because some other account's window rolled over.
 
-## Two sources, different in kind
+## Live sources
 
-The Claude Code side and the Codex side are read differently, and every row says which in its
-last column: `live` for Codex and for agy, `api` for a Claude Code row the live read answered,
-and the cache's age for a Claude Code row that fell back to it.
+Each row names its source. Claude Code reports `api` for the usage request and `headers`
+for a successful quota probe. Codex and agy report `live`.
 
 ### Optional quota-header fallback and machine output
 
 For automated profile selection, request current observations explicitly:
 
 ```sh
-code-limit --live --quota-probe --vendor claude --json
+code-limit --quota-probe --vendor claude --json
 ```
 
 `--quota-probe` enables one fallback only when the statistics GET returns HTTP 429. It sends
@@ -128,9 +127,8 @@ availability, select that model for the check. A missing or malformed header gap
 HTTP 429 without quota headers leaves the allowance unknown. An unexplained rejected quota is a
 gap, not an available account.
 
-`SOURCE` is `headers` for a successful quota check, and a note names the check's model. This is
-a current network observation and remains permitted under `--live`; disk-cache fallback does
-not. Reset vouchers are `not reported` because the check does not return them. Without
+A note names the quota probe's model. Reset vouchers are `not reported` because the check
+does not return them. Without
 `--quota-probe`, the existing GET-only behavior is unchanged.
 
 `--vendor claude` skips Codex discovery and app-server startup; `--vendor codex` skips Claude;
@@ -142,48 +140,13 @@ starts agy.
 `state`, `diagnostic` and `note`. Percentages mean consumed allowance. Window names include `5h`,
 `weekly` and duration labels such as `43200min`; missing windows are absent, not observed zeros.
 The JSON keeps reported model-scoped windows omitted by the compact human layout, and excludes
-vouchers and credit balances from `records`. Consumers must reject stale, cached, malformed or
+vouchers and credit balances from `records`. Consumers must reject stale, malformed or
 failed observations instead of treating them as spare capacity. The existing exit status still
 signals whether any selected candidate could not be checked.
 
-**Claude Code is read live first, in default mode too.** Default mode makes the same
-`GET https://api.anthropic.com/api/oauth/usage` call `--live` makes (see below), for every
-discovered profile, before it opens the cache. If that read produced any records at all, those are
-the row -- gaps included, and its exit status with them.
-
-**The on-disk cache is read only when the live read comes back with nothing** -- no token, an
-expired login, a network failure, a malformed reply, any of it. `<profile>/.claude.json` carries
-`cachedUsageUtilization`, a snapshot taken at some past `fetchedAtMs`; reading it costs nothing
-and needs no credential, and the report reaches for it only after the live attempt answered
-nothing. Signing in does not fix a stale cache on its own: the CLI rewrites `.claude.json` at
-login but refreshes `cachedUsageUtilization` only after a request that carries usage back, so a
-freshly authenticated profile can still be describing a window three days gone -- which is exactly
-why the live read is tried first rather than trusted to a window check. A cache past its reset
-still renders its `... ago` cells and the `[stale-after-reset]` legend when it is the fallback;
-that rendering did not change. A row comes from ONE read, whole, whichever source answered. The
-`SOURCE` column says which happened: `api` for a row the live read answered, a cache age for one
-that fell back. A fallback row also carries a note, `"<profile>: the live read did not answer --
-<reason>"`, naming why the page is showing a cached figure at all. When the cache read also has
-nothing -- no `cachedUsageUtilization` at all, `no-usage-cache` -- the profile is no longer a clean
-run: it follows the same rule `--live` follows, gapping with the live read's diagnostic, a
-`NOT checked` warning, and exit 1, with one note naming both failures -- `"<profile>: the live
-read did not answer -- <reason>; the on-disk cache had nothing to fall back on -- <cache
-reason>"`. Merging the two per window
-looked strictly better and was worse -- a live gap suppressed by a cached cell left nothing to gap
-the run, and the row rendered a cached figure under the live provenance its first cell carried.
-
-The **default profile is the exception**: its config is `~/.claude.json`, beside `~/.claude`
-rather than inside it, because the path is `<CLAUDE_CONFIG_DIR or $HOME>/.claude.json` and that
-profile is the one where the config dir falls back to `$HOME`. `~/.claude` is its data directory,
-and a `~/.claude/.claude.json` left there by an older release is not the live config -- reading
-it reports `no-usage-cache` for an account whose pools are perfectly readable one level up.
-
-`hasAvailableSubscription` is not read at all. Accounts ship that flag as `false` beside a full,
-freshly fetched `limits` array -- including at 100% of a weekly pool -- and the default profile of
-a paid Max 20x subscription ships it beside no cache whatever, while `--live` reads that account's
-pools without trouble. Reading it as "not subscribed" first suppressed exactly the numbers worth
-reading, then, once demoted to merely WORDING an absent cache, still announced a paid account as
-unsubscribed. An absent cache is reported as an absent cache.
+**Claude Code** queries the usage API for every selected profile with a usable login.
+A failed read produces a warning and exit status 1. The report never substitutes usage from
+`.claude.json`. A partial response retains both its readable windows and its diagnostics.
 
 **Codex is a live, read-only RPC.** `codex app-server` speaks JSON-RPC 2.0 over stdio; the report
 sends it the handshake needed to call `account/rateLimits/read` and reads the reply. There is no
@@ -232,12 +195,10 @@ what the cell's age means; it is printed only when such a cell is actually on th
 lines disclosing that reading Codex starts its app-server are their own footer, printed only when
 a Codex home was actually examined this run; the agy footer follows the same rule.
 
-## Claude Code live reads: default mode and `--live`
+## Claude Code live reads
 
-Calling `GET https://api.anthropic.com/api/oauth/usage?cedar_ember=1&skip_spend=1` is how a
-Claude Code row is read live, and that call happens in both modes now: default mode makes it
-first, before opening the cache at all, and `--live` makes the same call and never opens the cache. The token mechanics below are the
-same call either way. It reads the profile's OAuth token from `.credentials.json` when that file is
+The report calls `GET https://api.anthropic.com/api/oauth/usage?cedar_ember=1&skip_spend=1`
+with the profile's OAuth token from `.credentials.json` when that file is
 present and parses; when the login it holds is absent or expired, the macOS Keychain item the
 profile's config directory maps to is consulted as well, and that keychain read prompts the
 user, because the process doing the reading is not `claude` itself. The file is the CLI's own
@@ -257,13 +218,22 @@ rather than reading another account's item. A live call that fails is reported a
 profile, with its diagnostic code. An HTTP 429 means this statistics request was throttled; it
 does not establish that the subscription quota is exhausted. Unless `--quota-probe` is enabled,
 it gets its own code, `rate-limited`, with a hint to try again in a few minutes; any other non-200 is
-`http-error`, and neither is retried. Under `--live` that gap is the whole answer: it never falls
-back to the cache, because a live run that quietly degraded would print exactly what a successful
-one prints, so a failed `--live` read renders a `NOT checked` warning and the run exits 1. In
-default mode the same failure instead sends that profile on to the cache read described above, with
-the failure's diagnostic code folded into the fallback note rather than into a warning -- unless
-that cache read also has nothing, in which case default mode gaps the profile too, with the same
-`NOT checked` warning and exit 1 `--live` would have given it.
+`http-error`. A failed read renders a `NOT checked` warning and the command exits 1.
+
+### Refreshing expired logins
+
+A launcher can allow Claude Code to refresh expired credentials on POSIX. Set both
+`CODE_LIMITS_CLAUDE_REFRESH_DIR` to an absolute working directory the profiles already trust
+and `CODE_LIMITS_CLAUDE_REFRESH_PROFILES` to a colon-separated list of absolute profile
+directories directly under the home directory. Only list profiles whose startup hooks and
+plugins you trust. Discovery and `--claude-profile` alone never grant permission to start
+a session. Symlinked profile directories are skipped for refresh.
+
+If the usual credential lookup reports `token-expired`, the report starts Claude Code once
+for that profile in a private terminal. No prompt or keystrokes are sent. Claude Code runs
+its normal startup hooks and plugins and can update its own files and Keychain entry. The
+report checks for a usable credential for up to 12 seconds, closes the session and requests
+usage with the refreshed login. If refresh fails, open the profile and sign in if prompted.
 
 **The query and the User-Agent.** The query string is the one Claude Code itself sends when it
 reads reset status. It is the same single request per profile, and the reply is the same usage
@@ -292,10 +262,9 @@ once, to learn which version to put in the User-Agent (about 10 ms; it writes no
 gives no version, the request goes out without the
 Claude Code User-Agent and the voucher row reads `not read`.
 
-Every run, in default mode as well as under `--live`, also reads each Claude Code profile's login
--- its `.credentials.json` or its Keychain item -- and, when it finds a usable one, sends that
-access token to `api.anthropic.com`: one request per profile, one after another, each with a
-15-second timeout.
+The report reads each selected Claude Code login from its `.credentials.json` or Keychain
+item. It sends a usable access token to `api.anthropic.com` for the usage request.
+The optional quota probe runs only on a statistics HTTP 429.
 
 ## Absent and null, per the vendor's schema
 
@@ -340,8 +309,7 @@ grant whose `resets_left` is not a non-negative integer) gaps only the voucher r
 vouchers` table row and a warning, exit 1. The usage rows of the same reply still render.
 
 Redeem in Claude Code with `/limit-reset`. The report never redeems: it sends one `GET` and
-nothing else. A profile that fell back to the on-disk cache has no voucher row, because Claude
-Code does not cache voucher data.
+nothing else.
 
 ### Codex
 
@@ -378,9 +346,9 @@ integer, is a shape the schema does not permit, and that still gaps the row and 
 
 ## Exit contract
 
-Exit 0 only when every candidate (each `~/.claude*` profile, each `~/.codex*` home, the agy
-account) and every record within it reached one of two terminal states: `reported` or
-`known-no-current-value`. Any gap -- an unreadable candidate, a malformed field, a failed RPC, a
+Exit 0 only when every selected profile and every record within it reached one of two terminal
+states, `reported` or `known-no-current-value`. Profiles excluded with `--exclude-profile` are
+outside this check. Any gap -- an unreadable candidate, a malformed field, a failed RPC, a
 child process that never replies -- means exit 1, with a warning naming which check did not run.
 The one absence that does not gap is agy never having run on the machine, in default mode only.
 
@@ -388,14 +356,12 @@ The one absence that does not gap is agy never having run on the machine, in def
 
 ```
 python3 scripts/report_limits.py
-python3 scripts/report_limits.py --live
 python3 scripts/report_limits.py --claude-profile ~/.claude2 --codex-home ~/.codex3
 python3 scripts/report_limits.py --color=always | less -R
 ```
 
-The script ships mode 644, so it is run through `python3`, never executed directly. The Claude
-Code side is read live in both modes; `--live` differs only in never falling back to the on-disk
-cache when that read comes back empty. The Codex side is always live. `--claude-profile PATH`
+Run the script through `python3`. All reads are live. Older commands that pass `--live`
+continue to work unchanged. The options `--claude-profile PATH`
 and `--codex-home PATH` are repeatable and, for whichever vendor at least one is given, replace
 auto-discovery entirely for that vendor -- a vendor left unspecified still auto-discovers.
 
@@ -417,9 +383,13 @@ codes:
 
 ```
 code-limit
-code-limit --live
 code-limit --claude-profile ~/.claude2 --codex-home ~/.codex3
+code-limit --exclude-profile ~/.codex4 --exclude-profile ~/.gemini/antigravity-cli
 ```
+
+Repeat `--exclude-profile PATH` to skip discovered profiles. For Antigravity, name the
+`.gemini/antigravity-cli` directory under the account's HOME. Explicit `--claude-profile`
+and `--codex-home` arguments still read the profiles they name.
 
 Install it with the setup step this skill ships:
 
@@ -507,8 +477,8 @@ fullest open one, or, when several are full, the one that resets last.
 - `in 2h`: the limit is used up and comes back in two hours. The row is dimmed, so the accounts you
   can still use stand out. `full` is the same without a known reset time.
 - `reset`: the window has ended since the last read. The old percentage says nothing any more.
-- `40%?`: not certain. Part of that account could not be read, another window may be the one that
-  stops you, or the figure comes from Claude Code's on-disk cache.
+- `40%?`: not certain. Part of that account could not be read, or another window may be the one that
+  stops you.
 - `rate-limited`, `token-expired` and so on: the account was not read, with the report's own reason.
 - A warning sign and `3h ago` instead of a clock time: the figures are more than 65 minutes old.
 
