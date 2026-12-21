@@ -334,8 +334,6 @@ time.sleep(30)
                 while not (root / "ready").exists() and time.monotonic() < deadline:
                     time.sleep(0.01)
                 cancellation.cancel()
-                while not (root / "signals").exists() and time.monotonic() < deadline:
-                    time.sleep(0.01)
                 raise R.Malformed("token-expired")
 
             R._reader_context.cancellation = cancellation

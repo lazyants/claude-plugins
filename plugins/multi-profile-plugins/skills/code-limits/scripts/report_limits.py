@@ -212,15 +212,14 @@ class _ReadCancellation:
         close()
         raise _ReadCancelled()
 
-    def unregister(self, resource):
+    def unregister(self, resource) -> None:
         with self.guard:
-            return self.closers.pop(resource, None)
+            self.closers.pop(resource, None)
 
     def cancel(self) -> None:
         with self.guard:
             self.stopped.set()
             closers = list(self.closers.values())
-            self.closers.clear()
         for close in closers:
             try:
                 close()
@@ -231,7 +230,7 @@ class _ReadCancellation:
 _reader_context = local()
 
 
-def _start_process(*args, graceful=False, **kwargs):
+def _start_process(*args, **kwargs):
     cancellation = getattr(_reader_context, "cancellation", None)
     if cancellation is None:
         return subprocess.Popen(*args, **kwargs)
@@ -240,9 +239,7 @@ def _start_process(*args, graceful=False, **kwargs):
     with cancellation.guard:
         cancellation.check()
         child = subprocess.Popen(*args, **kwargs)
-        if graceful:
-            cancellation.join_timeout = REFRESH_GRACE + 0.5
-        cancellation.closers[child] = child.terminate if graceful else child.kill
+        cancellation.closers[child] = child.kill
         return child
 
 
@@ -989,13 +986,8 @@ def _drain_terminal(terminal, seconds: float) -> None:
 
 def _stop_claude(child, terminal) -> None:
     # Let the CLI finish saving its login and clean up its own hooks before escalating.
-    cancellation = getattr(_reader_context, "cancellation", None)
     try:
-        # Whoever takes the registered callback sends the only SIGTERM: a second one could cut
-        # short the shutdown the first one started.
-        terminate = child.terminate if cancellation is None else cancellation.unregister(child)
-        if terminate is not None:
-            terminate()
+        child.terminate()
         deadline = time.monotonic() + REFRESH_GRACE
         while child.poll() is None:
             remaining = deadline - time.monotonic()
@@ -1042,13 +1034,19 @@ def _refresh_claude(profile: Path, directory: Path) -> str:
     env = {k: v for k, v in os.environ.items() if k not in inherited and not k.startswith(prefixes)}
     if profile != Path.home() / ".claude":
         env["CLAUDE_CONFIG_DIR"] = str(profile)
+    cancellation = getattr(_reader_context, "cancellation", None)
+    if cancellation is not None:
+        # Not registered for a kill: _await_refresh sees the cancellation and stops the CLI, so
+        # it gets one SIGTERM and the time to finish. The run waits for that.
+        cancellation.join_timeout = REFRESH_GRACE + 0.5
+        cancellation.check()
     with selectors.DefaultSelector() as terminal:
         master, slave = os.openpty()
         try:
             try:
                 terminal.register(master, selectors.EVENT_READ)
-                child = _start_process(["claude"], cwd=directory, env=env, stdin=slave, stdout=slave,
-                                       stderr=slave, start_new_session=True, graceful=True)
+                child = subprocess.Popen(["claude"], cwd=directory, env=env, stdin=slave,
+                                         stdout=slave, stderr=slave, start_new_session=True)
             finally:
                 os.close(slave)
             try:
