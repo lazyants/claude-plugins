@@ -1031,7 +1031,8 @@ def _await_refresh(child, terminal, profile: Path) -> str:
 def _refresh_claude(profile: Path, directory: Path) -> str:
     # Match the user's normal profile selection, including the unsuffixed default Keychain
     # service. Do not forward another session's authentication or nested-session markers.
-    inherited = {"CLAUDE_CONFIG_DIR", "CLAUDECODE", "CLAUDE_PID", "CLAUDE_SESSION_ID",
+    # Nor its plugin cache: startup cleanup deletes versions the refreshed profile does not list.
+    inherited = {"CLAUDE_CONFIG_DIR", "CLAUDE_CODE_PLUGIN_CACHE_DIR", "CLAUDECODE", "CLAUDE_PID", "CLAUDE_SESSION_ID",
                  "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_PARENT_SESSION_ID"}
     prefixes = ("ANTHROPIC_", "CLAUDE_CODE_OAUTH_", "CLAUDE_CODE_MESSAGING_",
                 "CLAUDE_CODE_SESSION_", "CLAUDE_CODE_USE_", "CODE_LIMITS_CLAUDE_")

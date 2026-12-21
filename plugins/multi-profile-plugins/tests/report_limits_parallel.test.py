@@ -250,7 +250,7 @@ time.sleep(30)
             cli.chmod(0o755)
             session = {key: "PARENT-ONLY" for key in ("CLAUDE_CODE_MESSAGING_TOKEN",
                        "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_PID",
-                       "CLAUDE_CODE_USE_BEDROCK")}
+                       "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_PLUGIN_CACHE_DIR")}
             with (patch.dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"], **session),
                   patch.object(R.subprocess, "Popen", REAL_POPEN),
                   patch.object(R, "_claude_token", return_value="ready")):
