@@ -988,8 +988,11 @@ def _drain_terminal(terminal, seconds: float) -> None:
 
 def _stop_claude(child, terminal) -> None:
     # Let the CLI finish saving its login and clean up its own hooks before escalating.
+    cancellation = getattr(_reader_context, "cancellation", None)
     try:
-        child.terminate()
+        # A cancelled run has already asked it to stop. A second SIGTERM could cut that short.
+        if cancellation is None or not cancellation.stopped.is_set():
+            child.terminate()
         deadline = time.monotonic() + REFRESH_GRACE
         while child.poll() is None:
             remaining = deadline - time.monotonic()
