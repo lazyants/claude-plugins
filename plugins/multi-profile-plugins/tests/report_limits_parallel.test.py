@@ -14,7 +14,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 SCRIPT = Path(__file__).resolve().parent.parent / "skills/code-limits/scripts/report_limits.py"
 SPEC = importlib.util.spec_from_file_location("report_limits_parallel", SCRIPT)
@@ -249,7 +249,8 @@ time.sleep(30)
 """)
             cli.chmod(0o755)
             session = {key: "PARENT-ONLY" for key in ("CLAUDE_CODE_MESSAGING_TOKEN",
-                       "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_PID")}
+                       "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_PID",
+                       "CLAUDE_CODE_USE_BEDROCK")}
             with (patch.dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"], **session),
                   patch.object(R.subprocess, "Popen", REAL_POPEN),
                   patch.object(R, "_claude_token", return_value="ready")):
@@ -308,6 +309,12 @@ time.sleep(30)
                   patch.object(R, "_claude_token",
                                side_effect=[R.Malformed("response-malformed"), "ready"])):
                 self.assertEqual(R._refresh_claude(root / ".claude2", root), "ready")
+            # A login saved after the last periodic check still counts.
+            with (patch.object(R, "REFRESH_TIMEOUT", 0.2),
+                  patch.object(R, "_claude_token", return_value="ready"),
+                  R.selectors.DefaultSelector() as terminal):
+                self.assertEqual(R._await_refresh(Mock(**{"poll.return_value": None}), terminal, root),
+                                 "ready")
 
     @unittest.skipUnless(os.name == "posix", "private terminal requires POSIX")
     def test_a_cancelled_refresh_gets_one_sigterm(self):
@@ -450,6 +457,10 @@ time.sleep(30)
                 except ProcessLookupError:
                     pass
                 child.communicate(timeout=5)
+                if kind == "refresh":  # the refresh session has a process group of its own
+                    for pid in map(int, markers("started")):
+                        with contextlib.suppress(ProcessLookupError):
+                            os.kill(pid, signal.SIGKILL)
 
     @unittest.skipUnless(os.name == "posix", "POSIX SIGINT integration fixture")
     def test_interrupt_closes_active_http_readers_and_cancels_queued_profiles(self):

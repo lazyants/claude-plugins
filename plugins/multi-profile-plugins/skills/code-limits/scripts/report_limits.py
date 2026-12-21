@@ -1021,7 +1021,11 @@ def _await_refresh(child, terminal, profile: Path) -> str:
                     raise Malformed("token-expired") from None
             check_at = time.monotonic() + 2
         _drain_terminal(terminal, min(check_at, deadline) - time.monotonic())
-    raise Malformed("refresh-timeout")
+    try:
+        # The login may have been saved since the last check.
+        return _claude_token(profile, timeout=1.0)
+    except Malformed:
+        raise Malformed("refresh-timeout") from None
 
 
 def _refresh_claude(profile: Path, directory: Path) -> str:
@@ -1030,7 +1034,7 @@ def _refresh_claude(profile: Path, directory: Path) -> str:
     inherited = {"CLAUDE_CONFIG_DIR", "CLAUDECODE", "CLAUDE_PID", "CLAUDE_SESSION_ID",
                  "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_PARENT_SESSION_ID"}
     prefixes = ("ANTHROPIC_", "CLAUDE_CODE_OAUTH_", "CLAUDE_CODE_MESSAGING_",
-                "CLAUDE_CODE_SESSION_", "CODE_LIMITS_CLAUDE_")
+                "CLAUDE_CODE_SESSION_", "CLAUDE_CODE_USE_", "CODE_LIMITS_CLAUDE_")
     env = {k: v for k, v in os.environ.items() if k not in inherited and not k.startswith(prefixes)}
     if profile != Path.home() / ".claude":
         env["CLAUDE_CONFIG_DIR"] = str(profile)
