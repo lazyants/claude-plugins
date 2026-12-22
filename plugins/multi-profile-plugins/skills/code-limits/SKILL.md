@@ -31,8 +31,8 @@ Claude session and Keychain helper processes, and exits 130.
 It opens with the **reset vouchers** -- the one-shot rate-limit resets that Claude Code redeems
 with `/limit-reset` and the Codex TUI redeems with `/usage` -- because a voucher expires whether or
 not anyone looks, and the count alone never says when. Each Claude Code profile read live and each
-Codex home gets a row carrying the vendor's own title and expiry date, and the time left beside
-it. An account that reported a count of zero reads `0` -- the integer it measured, never a word
+Codex home gets a line per type of reset -- a full one apart from one that lifts a single model's
+limit -- with how many are left, when the first of them expires and the time left. An account that reported a count of zero reads `0` -- the integer it measured, never a word
 standing in for it -- while one whose backend sent no voucher data at all reads `not reported`.
 Those are two different facts and the report keeps them apart. The credit balance follows in the
 same band, labelled with the home it belongs to.
@@ -135,8 +135,9 @@ does not return them. Without
 `--vendor agy` reads only the Antigravity CLI, and `--vendor claude` or `--vendor codex` never
 starts agy.
 `--json` emits one object with `schema_version: 1`, `observed_at`, `quota_probe_model`, `profiles`,
-`warnings` and `notes`. Each profile has `vendor`, its absolute `path`, `state`, `diagnostic` and
-`records`. A record includes `name`, `family`, `window`, `percent`, `resets_at`, `kind`, `source`,
+`warnings` and `notes`. Each profile has `vendor`, its absolute `path`, `state`, `diagnostic`,
+`records` and `reset_vouchers`. The last is a list of `title`, `count` and `expires_at`, one entry
+per type of reset: empty when the account has none, null when no count was read. A record includes `name`, `family`, `window`, `percent`, `resets_at`, `kind`, `source`,
 `state`, `diagnostic` and `note`. Percentages mean consumed allowance. Window names include `5h`,
 `weekly` and duration labels such as `43200min`; missing windows are absent, not observed zeros.
 The JSON keeps reported model-scoped windows omitted by the compact human layout, and excludes
@@ -288,15 +289,17 @@ worth reading. A shape the schema does not permit at all still gaps, as before.
 The live read carries a `cedar_ember` block. The report reads three things from it, and nothing
 else:
 
-- **The count** is the sum of `resets_left` over all grants.
-- **The label and the expiry** (`label`, `ends_at`) come from the grant that `next_grant_id`
-  names, or, if none matches, from the first grant with `resets_left` above 0. Each is read
-  separately. A value the report cannot show is dropped; it never gaps the row.
+- **The type** of each grant with `resets_left` above 0, from the limits it `clears`. One that
+  clears the weekly limit is a `Full reset`. One that clears only the model-scoped limit is named
+  after that limit's model, for example `Fable reset`. Anything else keeps the backend's own
+  `label`.
+- **The count and the expiry** of each type: the sum of `resets_left`, and the earliest `ends_at`.
+  A label or date the report cannot show is dropped; it never gaps the row.
 - **Eligibility** (`eligible`, `ineligible_reason`).
 
 A row has one of four states:
 
-- A number. It is bold and green above 0, and dimmed at 0 with no label or expiry.
+- A number per type. It is bold and green above 0. An account with none has one dimmed `0`.
 - `not offered (REASON)` when the backend says the account is not eligible. `REASON` is the
   backend's `ineligible_reason`, for example `surface` or `cli_version`. The row reads plain
   `not offered` when the backend gives no reason, or a reason the report will not print.
@@ -329,8 +332,9 @@ rather than a runtime guard: it stops a fourth method from being merged, not one
 running. To redeem a voucher, use the Codex TUI's own `/usage`; this tool deliberately will
 not do it.
 
-Beside the count, the report reads the vendor's own `title` and `expiresAt` off the first
-available credit and renders them in the voucher band. Both are optional in that payload and
+Beside the count, the report reads the vendor's own `title` and `expiresAt` off the available
+credits and prints a line per title, with the earliest expiry. When the credits listed do not add up
+to the count, it prints one line with the count. Both fields are optional in that payload and
 neither may ever gap a run: a home reporting a bare count still renders, with less to say. The
 expiry is worth surfacing precisely because a voucher lapses whether or not anyone is watching,
 and the count on its own never says when.
@@ -482,8 +486,12 @@ fullest open one, or, when several are full, the one that resets last.
 - `rate-limited`, `token-expired` and so on: the account was not read, with the report's own reason.
 - A warning sign and `3h ago` instead of a clock time: the figures are more than 65 minutes old.
 
-agy has two limits per account, so its rows have two columns, or two lines in the smallest size. Vouchers and credit balances are not
-on the widget, because `--json` does not carry them. Every size says `+N more` when there are
+In the large size, **Resets** shows the one-shot resets an account has left, of every type together,
+and when the first of them expires: `3 · 2d`. `–` means that the count was not read. The two smaller
+sizes have no room for it.
+
+agy has two limits per account, so its rows have two columns, or two lines in the smallest size.
+Credit balances are not on the widget, because `--json` does not carry them. Every size says `+N more` when there are
 more accounts than rows; the smallest has room for eight.
 
 **What runs in the background.** A LaunchAgent, `de.lazy-ants.code-limit.refresh`, runs

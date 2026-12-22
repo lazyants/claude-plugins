@@ -539,12 +539,33 @@ def _relative(when: datetime.datetime, now: datetime.datetime) -> str:
     return f"in {span}" if delta.total_seconds() > 0 else f"{span} ago"
 
 
+class Voucher(NamedTuple):
+    """Resets of one type: how many are left and when the first of them lapses."""
+
+    title: str
+    left: int
+    expires: datetime.datetime | None
+
+
+def _by_type(vouchers: list[Voucher]) -> list[Voucher]:
+    """One entry per title, the one that lapses first on top. Two grants of the same type are one
+    line with their sum; two types never share a line, because they lift different limits."""
+    merged: dict[str, Voucher] = {}
+    for title, left, expires in vouchers:
+        if title in merged:
+            left += merged[title].left
+            expires = min((e for e in (expires, merged[title].expires) if e), default=None)
+        merged[title] = Voucher(title, left, expires)
+    return sorted(merged.values(),
+                  key=lambda v: v.expires.timestamp() if v.expires else float("inf"))
+
+
 class Record:
     """One pool observation, one reason there is no current value for it, or one info line."""
 
     def __init__(self, name: str, state: str, *, percent=None, resets=None,
                  freshness: str = "", diagnostic: str = "", note: str = "",
-                 info: bool = False, expires=None, title: str = "",
+                 info: bool = False, vouchers: list[Voucher] | None = None,
                  family: str = "", window: str = "") -> None:
         if state not in TERMINAL_STATES:
             raise Malformed("internal-error")
@@ -565,10 +586,10 @@ class Record:
         self.freshness = freshness
         self.diagnostic = diagnostic
         self.note = note
-        # Voucher detail. Both are optional in the vendor's payload and neither may ever gap a
-        # run: a home that reports a count and nothing else still renders, just with less to say.
-        self.expires = expires
-        self.title = title
+        # What the voucher record found, by type. None: no count was read; empty: a measured zero.
+        # A title and an expiry are optional in the vendor's payload and neither may ever gap a
+        # run: a home that reports a count and nothing else still renders, with less to say.
+        self.vouchers = vouchers
 
     # Row classes the table lays out. Deliberately derived HERE, beside the fields they read,
     # rather than re-derived by the renderer from a pile of `if`s -- there is one definition of
@@ -1271,6 +1292,34 @@ def _claude_user_agent() -> str:
     return f"claude-cli/{version} (external, cli)"
 
 
+def _claude_voucher_title(grant: dict, blob: dict) -> str:
+    """The type of one grant, by the limits it `clears`.
+
+    The vendor's `label` names the occasion ("New model launch: ..."), so two grants of one type
+    have two labels. It stands in only for a set of limits this function does not know.
+    """
+    clears = grant.get("clears")
+    if isinstance(clears, list) and "seven_day" in clears:
+        return "Full reset"
+    try:
+        if clears == ["seven_day_overage_included"]:
+            return f"{_scoped_model(blob)} reset"
+        return _text(grant.get("label"), 120)
+    except Malformed:
+        return ""
+
+
+def _scoped_model(blob: dict) -> str:
+    """The model the account's model-scoped weekly limit is for, by the vendor's own name."""
+    inner = blob.get("utilization", blob)
+    limits = inner.get("limits") if isinstance(inner, dict) else None
+    for item in limits if isinstance(limits, list) else []:
+        if _is_scoped(item):
+            model = _obj(_obj(item.get("scope")).get("model"))
+            return _text(model.get("display_name"), 40)
+    return "One-model"
+
+
 def _claude_vouchers(blob: dict, agent: str) -> Record:
     """The `cedar_ember` block as ONE voucher record. Reads, never redeems.
 
@@ -1307,25 +1356,19 @@ def _claude_vouchers(blob: dict, agent: str) -> Record:
         return Record(VOUCHER_NAME, NO_CURRENT, info=True,
                       freshness=f"not offered ({reason})" if reason else "not offered",
                       note="the backend does not offer this profile a reset")
-    count = sum(grant["resets_left"] for grant in grants)
-    # The grant shown is the one Claude Code would use next; failing that, the first with a
-    # reset left. Detail only -- a refused value is dropped and never gaps the count.
-    next_id = block.get("next_grant_id")
-    chosen = next((grant for grant in grants if grant["id"] == next_id), None)
-    if chosen is None:
-        chosen = next((grant for grant in grants if grant["resets_left"] > 0), None)
-    expires, title = None, ""
-    if chosen is not None:
+    vouchers = []
+    for grant in grants:
+        if grant["resets_left"] == 0:
+            continue
+        # Detail only -- a refused value is dropped and never gaps the count.
         try:
-            title = _text(chosen.get("label"), 120)
-        except Malformed:
-            title = ""
-        try:
-            expires = _from_iso(chosen.get("ends_at"))
+            expires = _from_iso(grant.get("ends_at"))
         except Malformed:
             expires = None
-    return Record(VOUCHER_NAME, REPORTED, freshness=str(count), info=True,
-                  expires=expires, title=title,
+        vouchers.append(Voucher(_claude_voucher_title(grant, blob), grant["resets_left"], expires))
+    vouchers = _by_type(vouchers)
+    return Record(VOUCHER_NAME, REPORTED, freshness=str(sum(v.left for v in vouchers)), info=True,
+                  vouchers=vouchers,
                   note="read only; redeem one in Claude Code with /limit-reset, never from here")
 
 
@@ -1599,11 +1642,11 @@ def _codex_records(home: Path) -> list[Record]:
         except Malformed as exc:
             records.append(Record(VOUCHER_NAME, GAP, diagnostic=exc.code))
         else:
-            # Expiry and title are read from the FIRST available credit. Both are optional in the
-            # payload and neither may gap the run: a home reporting a count and nothing else
-            # still renders, with less to say. A voucher that silently expires unnoticed is the
-            # whole reason the date is worth surfacing -- the count alone never says when.
-            expires, title = None, ""
+            # Expiry and title are optional in the payload and neither may gap the run: a home
+            # reporting a count and nothing else still renders, with less to say. A voucher that
+            # silently expires unnoticed is the whole reason the date is worth surfacing -- the
+            # count alone never says when.
+            found = []
             # Every read below is DETAIL, and detail may never gap a candidate: the count has
             # already validated, and a home whose optional extras are malformed still has a
             # number worth printing. So `credits` must be a list before it is iterated -- a bare
@@ -1622,10 +1665,14 @@ def _codex_records(home: Path) -> list[Record]:
                     title = _text(credit.get("title"), 40)
                 except Malformed:
                     title = ""
-                break
+                found.append(Voucher(title, 1, expires))
+            vouchers = _by_type(found)
+            if len(found) != count:
+                # The list does not account for the count, and the count is the validated figure.
+                first = vouchers[0] if vouchers else Voucher("", 0, None)
+                vouchers = [first._replace(left=count)] if count else []
             records.append(Record(
-                VOUCHER_NAME, REPORTED, freshness=str(count), info=True,
-                expires=expires, title=title,
+                VOUCHER_NAME, REPORTED, freshness=str(count), info=True, vouchers=vouchers,
                 note="read only; redeem one in the Codex TUI with /usage, never from here",
             ))
 
@@ -2038,10 +2085,10 @@ def _parallel_examine(
 
 def _voucher_band(vouchers: list[Row], infos: list[Row], now: datetime.datetime,
                   paint: Paint) -> None:
-    """The block above the table: a voucher count per home, then any credit balance.
+    """The block above the table: each home's vouchers, a line per type, then any credit balance.
 
-    Keyed by HOME rather than by a pool name, because that is the only thing that varies -- every
-    row here would otherwise read `reset vouchers` down the page.
+    Keyed by HOME rather than by a pool name, because every row here would otherwise read
+    `reset vouchers` down the page. A home's name is printed once, as in the table below.
     """
     if not vouchers and not infos:
         return
@@ -2050,36 +2097,46 @@ def _voucher_band(vouchers: list[Row], infos: list[Row], now: datetime.datetime,
                   " or /usage (Codex)", DIM))
     home_width = max([_width(_safe_name(row.where)) for row in vouchers]
                      + [_width(_safe_name(row.record.name)) for row in infos] + [8]) + 2
+    # QUOTED, and through _safe_name like every other printed vendor string. This is the slot the
+    # report's own `expires <date>  in <N>d` pair occupies, so a title reading "expires 31 Dec 2099
+    # CEST  in 9999d" sits exactly where the real thing would when the payload omits `expiresAt`.
+    # json.dumps escapes a quote inside the label, so it cannot close the quoted span early and
+    # continue as text that poses as the report's own `expires`. json.dumps runs FIRST: _safe_name
+    # adds backslashes of its own (`\xa0`) and never a quote, so the other order made json.dumps
+    # escape those a second time.
+    def quoted(voucher: Voucher) -> str:
+        return _safe_name(json.dumps(voucher.title, ensure_ascii=False)) if voucher.title else ""
+
+    listed = [v for row in vouchers for v in row.record.vouchers or ()]
+    count_width = max((len(str(v.left)) for v in listed), default=0)
+    title_width = max((_width(quoted(v)) for v in listed), default=0)
     for _ident, where, _group, record in vouchers:
+        name = _pad(_safe_name(where), home_width)
         if record.state == GAP:
             body = paint(f"[{record.diagnostic}]", RED)
-        elif record.state == NO_CURRENT or record.freshness == "0":
+        elif not record.vouchers:
             # Dimmed, never reworded. `0` is a REPORTED count and must read as the integer it
             # is -- printing "none" for it makes a measured zero indistinguishable from the
             # `not reported` a backend sends when it has no voucher data at all.
             body = paint(record.freshness, DIM)
         else:
-            body = paint(record.freshness, BOLD + ";" + GREEN)
-            if record.title:
-                # QUOTED, and through _safe_name like every other printed vendor string. This is
-                # the slot the report's own `expires <date>  in <N>d` pair occupies, so a title
-                # reading "expires 31 Dec 2099 CEST  in 9999d" sits exactly where the real thing
-                # would when the payload omits `expiresAt`. It is also the one printed field that
-                # would otherwise render a no-break space as an invisible space rather than as an
-                # escape, because it is the only one that never passed through _safe_name.
-                # json.dumps escapes a quote inside the label, so it cannot close the quoted
-                # span early and continue as text that poses as the report's own `expires`.
-                # json.dumps runs FIRST: _safe_name adds backslashes of its own (`\xa0`) and
-                # never a quote, so the other order made json.dumps escape those a second time.
-                body += "  " + _safe_name(json.dumps(record.title, ensure_ascii=False))
-            if record.expires is not None:
-                # A voucher that has already lapsed is not a window that reset: `_relative` would
-                # say "400d ago", which is the wrong vocabulary for the wrong noun, and a
-                # lapsed voucher is exactly the case worth stating plainly.
-                left = "expired" if record.expires <= now else _relative(record.expires, now)
-                body += ("  " + paint(f"expires {_local(record.expires)}", DIM)
-                         + "  " + paint(left, YELLOW))
-        print("    " + _pad(_safe_name(where), home_width) + body)
+            for voucher in record.vouchers:
+                body = paint(str(voucher.left), BOLD + ";" + GREEN)
+                if voucher.title or voucher.expires is not None:
+                    body += " " * (count_width - len(str(voucher.left)) + 2) + quoted(voucher)
+                if voucher.expires is not None:
+                    # A voucher that has already lapsed is not a window that reset: `_relative`
+                    # would say "400d ago", which is the wrong vocabulary for the wrong noun, and
+                    # a lapsed voucher is exactly the case worth stating plainly.
+                    until = ("expired" if voucher.expires <= now
+                             else _relative(voucher.expires, now))
+                    body += (" " * (title_width - _width(quoted(voucher)))
+                             + "  " + paint(f"expires {_local(voucher.expires)}", DIM)
+                             + "  " + paint(until, YELLOW))
+                print("    " + name + body)
+                name = " " * home_width
+            continue
+        print("    " + name + body)
     for _ident, where, _group, record in infos:
         value = (paint(f"[{record.diagnostic}]", RED) if record.state == GAP
                  else paint(record.freshness, BOLD))
@@ -2434,6 +2491,10 @@ def main(argv: list[str] | None = None) -> int:
             observations.append({
                 "vendor": VENDOR_KEYS[group],
                 "path": str(candidate.path), "state": state, "diagnostic": code,
+                "reset_vouchers": next(
+                    ([{"title": v.title, "count": v.left,
+                       "expires_at": v.expires.isoformat() if v.expires else None}
+                      for v in r.vouchers] for r in records if r.vouchers is not None), None),
                 "records": [{"name": r.name, "state": r.state, "kind": r.kind(),
                              "family": r.family, "window": r.window, "percent": r.percent,
                              "resets_at": r.resets.isoformat() if r.resets else None,

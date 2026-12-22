@@ -241,6 +241,13 @@ def register(app: Path) -> None:
     raise InstallError("macOS did not list the widget -- run this again")
 
 
+def stop_old_widget() -> None:
+    """End the widget process of the copy just replaced. macOS keeps it running, asks it for every
+    redraw and discards what it draws, so the widget would stay frozen for as long as it lives.
+    macOS starts the new copy by itself. Exit 1 only says that none was running."""
+    subprocess.run(["pkill", "-U", str(os.getuid()), "-x", WIDGET_MODULE], capture_output=True)
+
+
 def first_read(state: Path, before: float) -> None:
     """Wait for the agent's own first run, the only test of what it can reach under launchd."""
     log = state / LOG_NAME
@@ -276,6 +283,7 @@ def install(home: Path, app: Path, plist: Path, report: Path, report_args: list[
     unload_agent()
     (home / REQUEST).touch()
     register(app)
+    stop_old_widget()
 
     plist.parent.mkdir(parents=True, exist_ok=True)
     plist.write_bytes(plistlib.dumps(agent_plist(home, app, report, report_args)))

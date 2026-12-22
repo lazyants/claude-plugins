@@ -9,7 +9,8 @@ import WidgetKit
 // MARK: - Snapshot
 
 struct Cell: Decodable { let percent: Double?; let resets_at: String?; let uncertain: Bool }
-struct Account: Decodable { let name: String; let problem: String?; let cells: [Cell?] }
+struct Voucher: Decodable { let count: Int; let expires_at: String? }
+struct Account: Decodable { let name: String; let problem: String?; let cells: [Cell?]; var resets: [Voucher]? }
 struct Vendor: Decodable { let title: String; let columns: [String]; let more_columns: Int; let rows: [Account] }
 struct Snapshot: Decodable { let schema_version: Int; let observed_at: String; let sections: [Vendor] }
 
@@ -116,6 +117,20 @@ struct Reading {
     }
 }
 
+/// An account's one-shot resets: `3 · 2d` is three, the first of which lapses in two days.
+struct ResetCount {
+    var text = "–", spoken = ""
+
+    init(_ vouchers: [Voucher]?, at now: Date) {
+        guard let vouchers else { return }
+        let open = vouchers.filter { voucher in Store.date(voucher.expires_at).map { $0 > now } ?? true }
+        let count = open.reduce(0) { $0 + $1.count }
+        let left = open.compactMap { Store.date($0.expires_at) }.min().map { remaining(now, $0) }
+        text = "\(count)" + (left.map { " · " + largestUnit($0) } ?? "")
+        spoken = ", \(count) resets left" + (left.map { ", the first expires in \($0)" } ?? "")
+    }
+}
+
 // MARK: - Pieces
 
 struct Meter: View {
@@ -151,19 +166,25 @@ struct CellView: View {
 
 struct AccountRow: View {
     let account: Account, now: Date, nameWidth: CGFloat, height: CGFloat
-    var columns: [String] = [], showsReset = false
+    var columns: [String] = [], showsReset = false, resetsWidth: CGFloat?
 
     var spoken: String {
         let cells = account.cells.enumerated().compactMap { index, cell in
             cell.map { (columns.indices.contains(index) ? columns[index] + " " : "") + Reading($0, at: now).spoken }
         }
         return account.name + ", " + (account.problem.map { "not read: \($0)" } ?? cells.joined(separator: ", "))
+            + (resetsWidth == nil ? "" : ResetCount(account.resets, at: now).spoken)
     }
 
     var body: some View {
         HStack(spacing: 6) {
             Text(account.name).font(.system(size: 11, weight: .medium)).lineLimit(1).minimumScaleFactor(0.75).truncationMode(.middle)
                 .frame(width: nameWidth, alignment: .leading)
+            if let resetsWidth {
+                Text(ResetCount(account.resets, at: now).text).font(.system(size: 10).monospacedDigit())
+                    .foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.7)
+                    .frame(width: resetsWidth, alignment: .leading)
+            }
             if let problem = account.problem {
                 Text(problem).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .trailing)
@@ -179,14 +200,15 @@ struct AccountRow: View {
 
 struct Heading: View {
     let title: String
-    var columns: [String] = [], more = 0, nameWidth: CGFloat = 0
+    var columns: [String] = [], more = 0, nameWidth: CGFloat = 0, resetsWidth: CGFloat?
     /// Puts the refresh control at the end, over the last column: beside the columns it would push
     /// their names away from the figures below.
     var control: RefreshControl?
     var body: some View {
         HStack(spacing: 6) {
             Text(title + (more > 0 ? " +\(more)" : "")).fixedSize()
-                .frame(width: columns.isEmpty ? nil : nameWidth, alignment: .leading)
+                .frame(width: columns.isEmpty && resetsWidth == nil ? nil : nameWidth, alignment: .leading)
+            if let resetsWidth { Text("Resets").fixedSize().frame(width: resetsWidth, alignment: .leading) }
             ForEach(columns, id: \.self) {
                 Text($0).lineLimit(1).minimumScaleFactor(0.7)
                     .padding(.trailing, control != nil && $0 == columns.last ? 72 : 0)
@@ -340,12 +362,14 @@ struct LargeView: View {
             VStack(spacing: 0) {
                 ForEach(Array(part.shown.enumerated()), id: \.offset) { index, item in
                     let (section, rows) = item
+                    // Beside two limits there is no room, and the only vendor with two has no resets.
+                    let resets: CGFloat? = section.columns.isEmpty && rows.contains { $0.resets != nil } ? 44 : nil
                     Heading(title: section.title, columns: section.columns, more: section.more_columns, nameWidth: 62,
-                            control: index == 0 ? control : nil)
+                            resetsWidth: resets, control: index == 0 ? control : nil)
                         .frame(height: 20).padding(.top, index == 0 ? 0 : 4)
                     ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                         AccountRow(account: row, now: now, nameWidth: 62, height: 16.5, columns: section.columns,
-                                   showsReset: section.columns.isEmpty)
+                                   showsReset: section.columns.isEmpty, resetsWidth: resets)
                     }
                 }
                 if part.left > 0 { More(count: part.left, height: 16.5) }

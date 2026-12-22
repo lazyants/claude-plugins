@@ -189,6 +189,16 @@ class SectionTests(unittest.TestCase):
                          [("rate-limited", []), ("field-malformed", []),
                           ("no limits reported", [])])
 
+    def test_resets_keep_their_expiry_and_an_unknown_count_is_not_zero(self):
+        vouchers = [{"title": "Full reset", "count": 1, "expires_at": at(60)},
+                    {"title": "Fable reset", "count": 2, "expires_at": None}]
+        got = section("claude", {**profile("claude", "/x/.claude"), "reset_vouchers": vouchers},
+                      {**profile("claude", "/x/.claude2"), "reset_vouchers": []},
+                      {**profile("claude", "/x/.claude3"), "reset_vouchers": None},
+                      profile("claude", "/x/.from-an-older-report"))
+        self.assertEqual([r["resets"] for r in got["rows"]], [
+            [{"count": 1, "expires_at": at(60)}, {"count": 2, "expires_at": None}], [], None, None])
+
     def test_account_names_are_the_ones_the_report_prints(self):
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)

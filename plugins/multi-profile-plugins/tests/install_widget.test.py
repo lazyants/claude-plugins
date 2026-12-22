@@ -80,7 +80,7 @@ class InstallTests(unittest.TestCase):
         self.home.mkdir()
         self.bin = self.root / "bin"
         self.bin.mkdir()
-        for tool in ("swiftc", "codesign", "launchctl", "open", "pluginkit"):
+        for tool in ("swiftc", "codesign", "launchctl", "open", "pluginkit", "pkill"):
             (self.bin / tool).write_text(STUB)
             (self.bin / tool).chmod(0o755)
         (self.bin / "python3").write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
@@ -284,6 +284,15 @@ class InstallTests(unittest.TestCase):
                  for tool, verb in steps if tool in ("launchctl", "open")]
         self.assertEqual(steps, ["launchctl bootout", "launchctl print", "launchctl bootout",
                                  "launchctl print", "open", "launchctl bootstrap"])
+
+    def test_the_replaced_widget_process_is_ended_before_the_first_redraw(self):
+        # macOS keeps the old copy's process and discards what it draws: a widget frozen for good.
+        self.fail_next("pkill", 1)  # nothing was running, which is no error
+        self.installed()
+        steps = (self.root / "calls").read_text().splitlines()
+        stop = steps.index(f"pkill -U {os.getuid()} -x {I.WIDGET_MODULE}")
+        self.assertGreater(stop, max(n for n, s in enumerate(steps) if s.startswith("pluginkit")))
+        self.assertLess(stop, next(n for n, s in enumerate(steps) if "bootstrap" in s))
 
     def test_an_agent_that_will_not_stop_keeps_its_files(self):
         self.installed()
