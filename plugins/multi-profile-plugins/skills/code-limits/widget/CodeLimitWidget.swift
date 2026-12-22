@@ -129,8 +129,10 @@ struct ResetCount {
         let first = open.compactMap { Store.date($0.expires_at) }.min().map {
             $0.formatted(.dateTime.day().month(.defaultDigits)) + " " + $0.formatted(date: .omitted, time: .shortened)
         }
-        text = "\(count)" + (first.map { " · " + $0 } ?? "")
-        spoken = ", \(count) resets left" + (first.map { ", the first expires \($0)" } ?? "")
+        // One with no known expiry may lapse sooner than the date shown.
+        let doubtful = open.contains { $0.expires_at == nil }
+        text = "\(count)" + (first.map { " · " + $0 + (doubtful ? "?" : "") } ?? "")
+        spoken = ", \(count) resets left" + (first.map { ", the first \(doubtful ? "known to expire" : "expires") \($0)" } ?? "")
     }
 }
 

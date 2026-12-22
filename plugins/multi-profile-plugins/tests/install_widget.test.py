@@ -289,7 +289,11 @@ class InstallTests(unittest.TestCase):
         # macOS keeps the old copy's process and discards what it draws: a widget frozen for good.
         self.installed()
         steps = (self.root / "calls").read_text().splitlines()
-        stop = steps.index(f"pkill -U {os.getuid()} -x {I.WIDGET_MODULE}")
+        stop = next(n for n, s in enumerate(steps) if s.startswith("pkill "))
+        pattern = steps[stop].split(" -f ")[1]
+        inside = f"Contents/PlugIns/{I.WIDGET_MODULE}.appex/Contents/MacOS/{I.WIDGET_MODULE}"
+        self.assertTrue(re.search(pattern, f"{self.app}/{inside} -LaunchArguments x"))
+        self.assertFalse(re.search(pattern, f"{self.root}/other/Code Limit.app/{inside}"))
         self.assertGreater(stop, max(n for n, s in enumerate(steps) if s.startswith("pluginkit")))
         self.assertLess(stop, next(n for n, s in enumerate(steps) if "bootstrap" in s))
 

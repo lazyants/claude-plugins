@@ -488,7 +488,7 @@ fullest open one, or, when several are full, the one that resets last.
 - A warning sign and `3h ago` instead of a clock time: the figures are more than 65 minutes old.
 
 In the large size, **Resets** shows how many one-shot resets an account has left and when the first
-of them expires: `3 · 25.12. 08:59`. A reset for one model only is not counted, because the widget
+of them expires: `3 · 25.12. 08:59`. A `?` after it means that another one has no known expiry. A reset for one model only is not counted, because the widget
 does not show that model's limit either. `–` means that the count was not read. The two smaller
 sizes have no room for it.
 
