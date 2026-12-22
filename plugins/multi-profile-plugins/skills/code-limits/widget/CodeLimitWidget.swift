@@ -117,7 +117,8 @@ struct Reading {
     }
 }
 
-/// An account's one-shot resets: `3 · 2d` is three, the first of which lapses in two days.
+/// An account's one-shot resets: `3 · 25.12. 08:59` is three, the first of which lapses then. The
+/// moment is written out because macOS shows no tooltip over a widget.
 struct ResetCount {
     var text = "–", spoken = ""
 
@@ -125,9 +126,11 @@ struct ResetCount {
         guard let vouchers else { return }
         let open = vouchers.filter { voucher in Store.date(voucher.expires_at).map { $0 > now } ?? true }
         let count = open.reduce(0) { $0 + $1.count }
-        let left = open.compactMap { Store.date($0.expires_at) }.min().map { remaining(now, $0) }
-        text = "\(count)" + (left.map { " · " + largestUnit($0) } ?? "")
-        spoken = ", \(count) resets left" + (left.map { ", the first expires in \($0)" } ?? "")
+        let first = open.compactMap { Store.date($0.expires_at) }.min().map {
+            $0.formatted(.dateTime.day().month(.defaultDigits)) + " " + $0.formatted(date: .omitted, time: .shortened)
+        }
+        text = "\(count)" + (first.map { " · " + $0 } ?? "")
+        spoken = ", \(count) resets left" + (first.map { ", the first expires \($0)" } ?? "")
     }
 }
 
@@ -362,7 +365,7 @@ struct LargeView: View {
             VStack(spacing: 0) {
                 ForEach(Array(part.shown.enumerated()), id: \.offset) { index, item in
                     let (section, rows) = item
-                    let resets: CGFloat? = rows.contains { $0.resets != nil } ? 44 : nil
+                    let resets: CGFloat? = rows.contains { $0.resets != nil } ? 82 : nil
                     Heading(title: section.title, columns: section.columns, more: section.more_columns, nameWidth: 62,
                             resetsWidth: resets, control: index == 0 ? control : nil)
                         .frame(height: 20).padding(.top, index == 0 ? 0 : 4)

@@ -189,9 +189,10 @@ class SectionTests(unittest.TestCase):
                          [("rate-limited", []), ("field-malformed", []),
                           ("no limits reported", [])])
 
-    def test_resets_keep_their_expiry_and_an_unknown_count_is_not_zero(self):
-        vouchers = [{"title": "Full reset", "count": 1, "expires_at": at(60)},
-                    {"title": "Fable reset", "count": 2, "expires_at": None}]
+    def test_resets_keep_their_expiry_without_those_for_one_model(self):
+        vouchers = [{"title": "Full reset", "count": 1, "model_only": False, "expires_at": at(60)},
+                    {"title": "Fable reset", "count": 5, "model_only": True, "expires_at": at(1)},
+                    {"title": "", "count": 2, "model_only": False, "expires_at": None}]
         got = section("claude", {**profile("claude", "/x/.claude"), "reset_vouchers": vouchers},
                       {**profile("claude", "/x/.claude2"), "reset_vouchers": []},
                       {**profile("claude", "/x/.claude3"), "reset_vouchers": None},

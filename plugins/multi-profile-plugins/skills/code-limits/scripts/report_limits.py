@@ -545,17 +545,22 @@ class Voucher(NamedTuple):
     title: str
     left: int
     expires: datetime.datetime | None
+    model_only: bool = False  # lifts one model's own limit, not the account's
 
 
 def _by_type(vouchers: list[Voucher]) -> list[Voucher]:
     """One entry per title, the one that lapses first on top. Two grants of the same type are one
-    line with their sum; two types never share a line, because they lift different limits."""
-    merged: dict[str, Voucher] = {}
-    for title, left, expires in vouchers:
-        if title in merged:
-            left += merged[title].left
-            expires = min((e for e in (expires, merged[title].expires) if e), default=None)
-        merged[title] = Voucher(title, left, expires)
+    line with their sum; two types never share a line, because they lift different limits. Nor do
+    a known and an unknown expiry: the date would then seem to hold for both."""
+    merged: dict[tuple[str, bool], Voucher] = {}
+    for voucher in vouchers:
+        key = (voucher.title, voucher.expires is None)
+        if key in merged:
+            other = merged[key]
+            voucher = voucher._replace(
+                left=voucher.left + other.left,
+                expires=voucher.expires and other.expires and min(voucher.expires, other.expires))
+        merged[key] = voucher
     return sorted(merged.values(),
                   key=lambda v: v.expires.timestamp() if v.expires else float("inf"))
 
@@ -1292,6 +1297,10 @@ def _claude_user_agent() -> str:
     return f"claude-cli/{version} (external, cli)"
 
 
+# What a grant that lifts only the model-scoped weekly limit `clears`.
+MODEL_ONLY = ["seven_day_overage_included"]
+
+
 def _claude_voucher_title(grant: dict, blob: dict) -> str:
     """The type of one grant, by the limits it `clears`.
 
@@ -1302,7 +1311,7 @@ def _claude_voucher_title(grant: dict, blob: dict) -> str:
     if isinstance(clears, list) and "seven_day" in clears:
         return "Full reset"
     try:
-        if clears == ["seven_day_overage_included"]:
+        if clears == MODEL_ONLY:
             return f"{_scoped_model(blob)} reset"
         return _text(grant.get("label"), 120)
     except Malformed:
@@ -1368,7 +1377,8 @@ def _claude_vouchers(blob: dict, agent: str) -> Record:
             expires = _from_iso(grant.get("ends_at"))
         except Malformed:
             expires = None
-        vouchers.append(Voucher(_claude_voucher_title(grant, blob), grant["resets_left"], expires))
+        vouchers.append(Voucher(_claude_voucher_title(grant, blob), grant["resets_left"], expires,
+                                model_only=grant.get("clears") == MODEL_ONLY))
     return Record(VOUCHER_NAME, REPORTED, freshness=str(sum(v.left for v in vouchers)), info=True,
                   vouchers=vouchers,
                   note="read only; redeem one in Claude Code with /limit-reset, never from here")
@@ -2495,7 +2505,7 @@ def main(argv: list[str] | None = None) -> int:
                 "vendor": VENDOR_KEYS[group],
                 "path": str(candidate.path), "state": state, "diagnostic": code,
                 "reset_vouchers": next(
-                    ([{"title": v.title, "count": v.left,
+                    ([{"title": v.title, "count": v.left, "model_only": v.model_only,
                        "expires_at": v.expires.isoformat() if v.expires else None}
                       for v in r.vouchers] for r in records if r.vouchers is not None), None),
                 "records": [{"name": r.name, "state": r.state, "kind": r.kind(),

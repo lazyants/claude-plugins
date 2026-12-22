@@ -136,8 +136,8 @@ does not return them. Without
 starts agy.
 `--json` emits one object with `schema_version: 1`, `observed_at`, `quota_probe_model`, `profiles`,
 `warnings` and `notes`. Each profile has `vendor`, its absolute `path`, `state`, `diagnostic`,
-`records` and `reset_vouchers`. The last is a list of `title`, `count` and `expires_at`, one entry
-per grant, so one type can have several: empty when the account has none, null when no count was read. A record includes `name`, `family`, `window`, `percent`, `resets_at`, `kind`, `source`,
+`records` and `reset_vouchers`. The last is a list of `title`, `count`, `model_only` and
+`expires_at`, one entry per grant, so one type can have several: empty when the account has none, null when no count was read. A record includes `name`, `family`, `window`, `percent`, `resets_at`, `kind`, `source`,
 `state`, `diagnostic` and `note`. Percentages mean consumed allowance. Window names include `5h`,
 `weekly` and duration labels such as `43200min`; missing windows are absent, not observed zeros.
 The JSON keeps reported model-scoped windows omitted by the compact human layout, and excludes
@@ -486,8 +486,9 @@ fullest open one, or, when several are full, the one that resets last.
 - `rate-limited`, `token-expired` and so on: the account was not read, with the report's own reason.
 - A warning sign and `3h ago` instead of a clock time: the figures are more than 65 minutes old.
 
-In the large size, **Resets** shows the one-shot resets an account has left, of every type together,
-and when the first of them expires: `3 · 2d`. `–` means that the count was not read. The two smaller
+In the large size, **Resets** shows how many one-shot resets an account has left and when the first
+of them expires: `3 · 25.12. 08:59`. A reset for one model only is not counted, because the widget
+does not show that model's limit either. `–` means that the count was not read. The two smaller
 sizes have no room for it.
 
 agy has two limits per account, so its rows have two columns, or two lines in the smallest size.

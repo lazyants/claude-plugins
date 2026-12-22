@@ -3441,6 +3441,12 @@ check("77 a model-only grant is still told apart when the model has no name",
 check("77 an unknown set of limits keeps the vendor's label",
       types_of([{**grant(label="Odd"), "clears": ["new_window"]}, grant(label="Bare")])
       == [("Odd", 1), ("Bare", 1)])
+check("77 only a grant that lifts nothing but the model's own limit is model-only",
+      [v.model_only for v in R._claude_vouchers(typed_blob(mixed), "agent").vouchers]
+      == [True, False, True])
+known, unknown = R.Voucher("", 1, R._from_iso(iso(9))), R.Voucher("", 1, None)
+check("77 a reset with no known expiry never shares a line with a dated one",
+      R._by_type([unknown, known, unknown]) == [known, unknown._replace(left=2)])
 check("77 every grant spent is a measured zero",
       R._claude_vouchers(typed_blob(mixed[3:]), "agent").vouchers == [])
 
@@ -4003,7 +4009,7 @@ if failures:
 # The count this revision actually runs, not a floor left behind by an older one. A stale floor
 # lets every check a revision ADDED disappear while the suite still prints PASS -- 53 of them, at
 # the point this was noticed. Raise it with the suite.
-MIN_CHECKS = 1219
+MIN_CHECKS = 1221
 if checks < MIN_CHECKS:
     print(f"FAIL: only {checks} checks ran, expected at least {MIN_CHECKS}")
     sys.exit(1)
