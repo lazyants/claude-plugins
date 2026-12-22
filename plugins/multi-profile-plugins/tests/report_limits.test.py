@@ -2291,11 +2291,12 @@ with tempfile.TemporaryDirectory() as tmp:
         done, _, _ = run(["--claude-profile", str(claude_ok), "--codex-home", str(home)],
                          root=root, stub_result=dict(DEFAULT_RESULT, rateLimitResetCredits={
                              "availableCount": 2, "credits": credits}))
-        rows = voucher_rows(done.stdout, ".codexZ")
+        band = voucher_rows(done.stdout)
+        rows = band[next(n for n, row in enumerate(band) if row.startswith(".codexZ")):]
         check(f"45 {label} does not gap the run", done.returncode == 0,
               f"rc={done.returncode}\n{done.stdout}")
         check(f"45 {label} still prints the validated count",
-              len(rows) == 1 and rows[0].split()[1] == "2", str(rows))
+              sum(int(row.removeprefix(".codexZ").split()[0]) for row in rows) == 2, str(rows))
         check(f"45 {label} keeps the usage rows beside it", "54%" in done.stdout, done.stdout)
 
 # --- 46 -- a candidate-level diagnostic must still REACH stdout ---------------------------------
@@ -3523,8 +3524,10 @@ with tempfile.TemporaryDirectory() as tmp:
           done79.stdout)
     row79 = band_row(done79.stdout, ".codex79")
     check("79 the Codex voucher row is unaffected -- its exact count and quoted title",
-          row79.split()[1:2] == ["2"] and '"Codex gift"' in row79,
+          row79.split()[1:2] == ["1"] and '"Codex gift"' in row79,
           done79.stdout)
+    check("79 a credit the count has and the list does not is shown with no expiry",
+          voucher_rows(done79.stdout)[-1] == "1", done79.stdout)
 script_source = SCRIPT.read_text(encoding="utf-8")
 check("79 the redeem endpoint's name appears nowhere in the module",
       "reset_rate_limits" not in script_source)
@@ -4000,7 +4003,7 @@ if failures:
 # The count this revision actually runs, not a floor left behind by an older one. A stale floor
 # lets every check a revision ADDED disappear while the suite still prints PASS -- 53 of them, at
 # the point this was noticed. Raise it with the suite.
-MIN_CHECKS = 1218
+MIN_CHECKS = 1219
 if checks < MIN_CHECKS:
     print(f"FAIL: only {checks} checks ran, expected at least {MIN_CHECKS}")
     sys.exit(1)

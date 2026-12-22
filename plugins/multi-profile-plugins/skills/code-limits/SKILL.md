@@ -333,8 +333,8 @@ running. To redeem a voucher, use the Codex TUI's own `/usage`; this tool delibe
 not do it.
 
 Beside the count, the report reads the vendor's own `title` and `expiresAt` off the available
-credits and prints a line per title, with the earliest expiry. When the credits listed do not add up
-to the count, it prints one line with the count. Both fields are optional in that payload and
+credits and prints a line per title, with the earliest expiry. Credits that the count
+includes and the list does not get a line with neither. Both fields are optional in that payload and
 neither may ever gap a run: a home reporting a bare count still renders, with less to say. The
 expiry is worth surfacing precisely because a voucher lapses whether or not anyone is watching,
 and the count on its own never says when.

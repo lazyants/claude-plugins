@@ -1668,10 +1668,12 @@ def _codex_records(home: Path) -> list[Record]:
                 except Malformed:
                     title = ""
                 found.append(Voucher(title, 1, expires))
-            if len(found) != count:
-                # The list does not account for the count, and the count is the validated figure.
-                first = _by_type(found)[0] if found else Voucher("", 0, None)
-                found = [first._replace(left=count)] if count else []
+            # The count is the validated figure. What the list leaves out has no known expiry, and a
+            # list longer than the count cannot say which of its credits are the real ones.
+            if len(found) > count:
+                found = []
+            if len(found) < count:
+                found.append(Voucher("", count - len(found), None))
             records.append(Record(
                 VOUCHER_NAME, REPORTED, freshness=str(count), info=True, vouchers=found,
                 note="read only; redeem one in the Codex TUI with /usage, never from here",
