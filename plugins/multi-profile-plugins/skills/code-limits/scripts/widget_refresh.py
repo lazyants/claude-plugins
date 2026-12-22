@@ -138,6 +138,8 @@ def reset_vouchers(profile: dict) -> list[dict] | None:
     model is left out, as that model's limit is. The widget adds them up itself, because one can
     lapse between two reads."""
     vouchers = profile.get("reset_vouchers")  # absent from a report older than 1.11.0
+    if vouchers and sum(v["count"] for v in vouchers) > sys.maxsize:
+        return None  # Swift could not read it, and would refuse the whole snapshot
     return vouchers and [{"count": v["count"],
                           "expires_at": v["expires_at"] and widget_time(v["expires_at"])}
                          for v in vouchers if not v["model_only"]]

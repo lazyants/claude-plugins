@@ -200,6 +200,12 @@ class SectionTests(unittest.TestCase):
         self.assertEqual([r["resets"] for r in got["rows"]], [
             [{"count": 1, "expires_at": at(60)}, {"count": 2, "expires_at": None}], [], None, None])
 
+    def test_a_count_swift_cannot_hold_is_unknown_and_costs_nothing_else(self):
+        half = {"title": "", "count": sys.maxsize, "model_only": False, "expires_at": None}
+        got = section("claude", {**profile("claude", "/x/.claude", record(10)),
+                                 "reset_vouchers": [half, half]})["rows"][0]
+        self.assertEqual((got["resets"], got["cells"][0]["percent"]), (None, 10))
+
     def test_account_names_are_the_ones_the_report_prints(self):
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)

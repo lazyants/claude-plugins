@@ -546,15 +546,16 @@ class Voucher(NamedTuple):
     left: int
     expires: datetime.datetime | None
     model_only: bool = False  # lifts one model's own limit, not the account's
+    unknown: str = ""  # the limits it lifts, when they make no type this report knows
 
 
 def _by_type(vouchers: list[Voucher]) -> list[Voucher]:
-    """One entry per title, the one that lapses first on top. Two grants of the same type are one
+    """One entry per type, the one that lapses first on top. Two grants of the same type are one
     line with their sum; two types never share a line, because they lift different limits. Nor do
     a known and an unknown expiry: the date would then seem to hold for both."""
-    merged: dict[tuple[str, bool], Voucher] = {}
+    merged: dict[tuple[str, str, bool], Voucher] = {}
     for voucher in vouchers:
-        key = (voucher.title, voucher.expires is None)
+        key = (voucher.title, voucher.unknown, voucher.expires is None)
         if key in merged:
             other = merged[key]
             voucher = voucher._replace(
@@ -1377,8 +1378,11 @@ def _claude_vouchers(blob: dict, agent: str) -> Record:
             expires = _from_iso(grant.get("ends_at"))
         except Malformed:
             expires = None
+        clears = grant.get("clears")
+        known = clears == MODEL_ONLY or (isinstance(clears, list) and "seven_day" in clears)
         vouchers.append(Voucher(_claude_voucher_title(grant, blob), grant["resets_left"], expires,
-                                model_only=grant.get("clears") == MODEL_ONLY))
+                                model_only=clears == MODEL_ONLY,
+                                unknown="" if known else repr(clears)))
     return Record(VOUCHER_NAME, REPORTED, freshness=str(sum(v.left for v in vouchers)), info=True,
                   vouchers=vouchers,
                   note="read only; redeem one in Claude Code with /limit-reset, never from here")
