@@ -550,19 +550,13 @@ class Voucher(NamedTuple):
 
 
 def _by_type(vouchers: list[Voucher]) -> list[Voucher]:
-    """One entry per type, the one that lapses first on top. Two grants of the same type are one
-    line with their sum; two types never share a line, because they lift different limits. Nor do
-    a known and an unknown expiry: the date would then seem to hold for both."""
-    merged: dict[tuple[str, str, bool], Voucher] = {}
+    """One entry per type and expiry, the one that lapses first on top. Only resets that lift the
+    same limits and lapse at the same moment are summed, so a line's date holds for its count."""
+    counts: dict[Voucher, int] = {}
     for voucher in vouchers:
-        key = (voucher.title, voucher.unknown, voucher.expires is None)
-        if key in merged:
-            other = merged[key]
-            voucher = voucher._replace(
-                left=voucher.left + other.left,
-                expires=voucher.expires and other.expires and min(voucher.expires, other.expires))
-        merged[key] = voucher
-    return sorted(merged.values(),
+        alike = voucher._replace(left=0)
+        counts[alike] = counts.get(alike, 0) + voucher.left
+    return sorted((alike._replace(left=left) for alike, left in counts.items()),
                   key=lambda v: v.expires.timestamp() if v.expires else float("inf"))
 
 
@@ -1382,7 +1376,8 @@ def _claude_vouchers(blob: dict, agent: str) -> Record:
         known = clears == MODEL_ONLY or (isinstance(clears, list) and "seven_day" in clears)
         vouchers.append(Voucher(_claude_voucher_title(grant, blob), grant["resets_left"], expires,
                                 model_only=clears == MODEL_ONLY,
-                                unknown="" if known else repr(clears)))
+                                unknown="" if known else repr(
+                                    sorted(map(str, clears)) if isinstance(clears, list) else clears)))
     return Record(VOUCHER_NAME, REPORTED, freshness=str(sum(v.left for v in vouchers)), info=True,
                   vouchers=vouchers,
                   note="read only; redeem one in Claude Code with /limit-reset, never from here")

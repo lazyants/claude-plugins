@@ -3429,11 +3429,11 @@ mixed = [{**grant("g1", 1, "one Fable reset", ends=iso(240)), **SCOPED},
          {**grant("g2", 1, "December", ends=iso(60)), **FULL},
          {**grant("g3", 2, "one more Fable reset", ends=iso(120)), **SCOPED},
          {**grant("g4", 0, "spent", ends=iso(1)), **FULL}]
-check("77 grants are summed per type, the first to lapse on top, and a spent one is left out",
-      types_of(mixed) == [("Full reset", 1), ("Fable reset", 3)], str(types_of(mixed)))
-check("77 a type's expiry is that of its first grant to lapse",
-      R._by_type(R._claude_vouchers(typed_blob(mixed), "agent").vouchers)[1].expires
-      == R._from_iso(mixed[2]["ends_at"]))
+check("77 the first to lapse is on top, whatever its type, and a spent one is left out",
+      types_of(mixed) == [("Full reset", 1), ("Fable reset", 2), ("Fable reset", 1)],
+      str(types_of(mixed)))
+check("77 grants of one type that lapse together are summed",
+      types_of([mixed[0], {**mixed[2], "ends_at": mixed[0]["ends_at"]}]) == [("Fable reset", 3)])
 check("77 a model-only grant is still told apart when the model has no name",
       types_of(mixed[:1], []) == [("One-model reset", 1)]
       and types_of(mixed[:1], [{**SCOPED_LIMIT, "scope": {"model": None}}])
@@ -3442,14 +3442,16 @@ check("77 an unknown set of limits keeps the vendor's label",
       types_of([{**grant(label="Odd"), "clears": ["new_window"]}, grant(label="Bare")])
       == [("Odd", 1), ("Bare", 1)])
 check("77 two unknown sets of limits stay apart under one label",
-      types_of([{**grant(label="Gift"), "clears": [limit]} for limit in ("a", "b", "b")])
-      in ([("Gift", 1), ("Gift", 2)], [("Gift", 2), ("Gift", 1)]))
+      types_of([{**grant(label="Gift", ends=mixed[0]["ends_at"]), "clears": limits}
+                for limits in (["a"], ["b", "c"], ["c", "b"])]) == [("Gift", 1), ("Gift", 2)])
 check("77 only a grant that lifts nothing but the model's own limit is model-only",
       [v.model_only for v in R._claude_vouchers(typed_blob(mixed), "agent").vouchers]
       == [True, False, True])
-known, unknown = R.Voucher("", 1, R._from_iso(iso(9))), R.Voucher("", 1, None)
-check("77 a reset with no known expiry never shares a line with a dated one",
-      R._by_type([unknown, known, unknown]) == [known, unknown._replace(left=2)])
+lapsed, known, unknown = (R.Voucher("", 1, when) for when in
+                          (R._from_iso(iso(-9)), R._from_iso(iso(9)), None))
+check("77 a lapsed, a usable and an undated reset never share a line",
+      R._by_type([unknown, known, lapsed, unknown])
+      == [lapsed, known, unknown._replace(left=2)])
 check("77 every grant spent is a measured zero",
       R._claude_vouchers(typed_blob(mixed[3:]), "agent").vouchers == [])
 
@@ -3469,8 +3471,9 @@ with tempfile.TemporaryDirectory() as tmp:
     page, _, _ = run(argv77, **kwargs77)
     band = [row.split("  expires")[0].split() for row in voucher_rows(page.stdout)]
     check("77 each type has its own line, and a home's name is printed once", band == [
-        [".claude77", "1", '"Full', 'reset"'], ["3", '"Fable', 'reset"'],
-        [".codex77", "2", '"Full', 'reset"'], ["1", '"Weekly', 'reset"']], str(band))
+        [".claude77", "1", '"Full', 'reset"'], ["2", '"Fable', 'reset"'],
+        ["1", '"Fable', 'reset"'], [".codex77", "1", '"Full', 'reset"'],
+        ["1", '"Full', 'reset"'], ["1", '"Weekly', 'reset"']], str(band))
     starts = {row.index("expires") for row in page.stdout.splitlines() if "expires " in row}
     check("77 the expiry dates line up", len(starts) == 1, page.stdout)
     listed, _, _ = run([*argv77, "--json"], **kwargs77)

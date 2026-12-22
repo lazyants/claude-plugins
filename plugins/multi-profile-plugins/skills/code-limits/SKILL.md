@@ -32,8 +32,9 @@ It opens with the **reset vouchers** -- the one-shot rate-limit resets that Clau
 with `/limit-reset` and the Codex TUI redeems with `/usage` -- because a voucher expires whether or
 not anyone looks, and the count alone never says when. Each Claude Code profile read live and each
 Codex home gets a line per type of reset -- a full one apart from one that lifts a single model's
-limit -- with how many are left, when the first of them expires and the time left. An account that reported a count of zero reads `0` -- the integer it measured, never a word
-standing in for it -- while one whose backend sent no voucher data at all reads `not reported`.
+limit -- with how many are left, when they expire and the time left. Resets of one type with
+different expiries have a line each. An account that reported a count of zero reads `0` -- the
+integer it measured, never a word standing in for it -- while one whose backend sent no voucher data at all reads `not reported`.
 Those are two different facts and the report keeps them apart. The credit balance follows in the
 same band, labelled with the home it belongs to.
 
@@ -293,13 +294,13 @@ else:
   clears the weekly limit is a `Full reset`. One that clears only the model-scoped limit is named
   after that limit's model, for example `Fable reset`. Anything else keeps the backend's own
   `label`.
-- **The count and the expiry** of each type: the sum of `resets_left`, and the earliest `ends_at`.
+- **The count and the expiry**: `resets_left`, summed over grants of one type with the same `ends_at`.
   A label or date the report cannot show is dropped; it never gaps the row.
 - **Eligibility** (`eligible`, `ineligible_reason`).
 
 A row has one of four states:
 
-- A number per type. It is bold and green above 0. An account with none has one dimmed `0`.
+- A number per type and expiry. It is bold and green above 0. An account with none has one dimmed `0`.
 - `not offered (REASON)` when the backend says the account is not eligible. `REASON` is the
   backend's `ineligible_reason`, for example `surface` or `cli_version`. The row reads plain
   `not offered` when the backend gives no reason, or a reason the report will not print.
@@ -333,7 +334,7 @@ running. To redeem a voucher, use the Codex TUI's own `/usage`; this tool delibe
 not do it.
 
 Beside the count, the report reads the vendor's own `title` and `expiresAt` off the available
-credits and prints a line per title, with the earliest expiry. Credits that the count
+credits and prints a line per title and expiry. Credits that the count
 includes and the list does not get a line with neither. Both fields are optional in that payload and
 neither may ever gap a run: a home reporting a bare count still renders, with less to say. The
 expiry is worth surfacing precisely because a voucher lapses whether or not anyone is watching,
