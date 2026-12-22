@@ -3421,7 +3421,7 @@ def typed_blob(grants: list, limits: Any = None) -> dict:
 
 def types_of(grants: list, limits: Any = None) -> list:
     record = R._claude_vouchers(typed_blob(grants, limits), "agent")
-    return [(v.title, v.left) for v in record.vouchers]
+    return [(v.title, v.left) for v in R._by_type(record.vouchers)]
 
 
 mixed = [{**grant("g1", 1, "one Fable reset", ends=iso(240)), **SCOPED},
@@ -3431,10 +3431,12 @@ mixed = [{**grant("g1", 1, "one Fable reset", ends=iso(240)), **SCOPED},
 check("77 grants are summed per type, the first to lapse on top, and a spent one is left out",
       types_of(mixed) == [("Full reset", 1), ("Fable reset", 3)], str(types_of(mixed)))
 check("77 a type's expiry is that of its first grant to lapse",
-      R._claude_vouchers(typed_blob(mixed), "agent").vouchers[1].expires
+      R._by_type(R._claude_vouchers(typed_blob(mixed), "agent").vouchers)[1].expires
       == R._from_iso(mixed[2]["ends_at"]))
 check("77 a model-only grant is still told apart when the model has no name",
-      types_of(mixed[:1], []) == [("One-model reset", 1)], str(types_of(mixed[:1], [])))
+      types_of(mixed[:1], []) == [("One-model reset", 1)]
+      and types_of(mixed[:1], [{**SCOPED_LIMIT, "scope": {"model": None}}])
+      == [("One-model reset", 1)], str(types_of(mixed[:1], [])))
 check("77 an unknown set of limits keeps the vendor's label",
       types_of([{**grant(label="Odd"), "clears": ["new_window"]}, grant(label="Bare")])
       == [("Odd", 1), ("Bare", 1)])
@@ -3463,12 +3465,14 @@ with tempfile.TemporaryDirectory() as tmp:
     check("77 the expiry dates line up", len(starts) == 1, page.stdout)
     listed, _, _ = run([*argv77, "--json"], **kwargs77)
     profiles = json.loads(listed.stdout)["profiles"]
-    check("77 --json carries the same types beside the records",
+    # Not summed: one grant of a type can lapse while the widget still shows this reading.
+    check("77 --json carries every grant beside the records",
           [[(v["title"], v["count"]) for v in p["reset_vouchers"]] for p in profiles]
-          == [[("Full reset", 1), ("Fable reset", 3)], [("Full reset", 2), ("Weekly reset", 1)]],
-          listed.stdout)
-    check("77 and the first expiry of each",
-          R._from_iso(profiles[1]["reset_vouchers"][0]["expires_at"]).timestamp() == sooner,
+          == [[("Fable reset", 1), ("Full reset", 1), ("Fable reset", 2)],
+              [("Full reset", 1), ("Full reset", 1), ("Weekly reset", 1)]], listed.stdout)
+    check("77 with the expiry of each",
+          [R._from_iso(v["expires_at"]).timestamp() for v in profiles[1]["reset_vouchers"]]
+          == [later, sooner, later],
           listed.stdout)
     unread = json.loads(run([*argv77, "--json"], root=root, https_status=500, https_body="",
                             stub_result=dict(DEFAULT_RESULT, rateLimitResetCredits={

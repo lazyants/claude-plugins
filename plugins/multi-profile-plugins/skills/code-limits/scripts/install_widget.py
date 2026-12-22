@@ -245,7 +245,10 @@ def stop_old_widget() -> None:
     """End the widget process of the copy just replaced. macOS keeps it running, asks it for every
     redraw and discards what it draws, so the widget would stay frozen for as long as it lives.
     macOS starts the new copy by itself. Exit 1 only says that none was running."""
-    subprocess.run(["pkill", "-U", str(os.getuid()), "-x", WIDGET_MODULE], capture_output=True)
+    done = subprocess.run(["pkill", "-U", str(os.getuid()), "-x", WIDGET_MODULE],
+                          capture_output=True, text=True)
+    if done.returncode > 1:
+        raise InstallError(f"stop the old widget: {done.stderr.strip() or done.returncode}")
 
 
 def first_read(state: Path, before: float) -> None:

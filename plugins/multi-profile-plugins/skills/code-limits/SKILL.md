@@ -137,7 +137,7 @@ starts agy.
 `--json` emits one object with `schema_version: 1`, `observed_at`, `quota_probe_model`, `profiles`,
 `warnings` and `notes`. Each profile has `vendor`, its absolute `path`, `state`, `diagnostic`,
 `records` and `reset_vouchers`. The last is a list of `title`, `count` and `expires_at`, one entry
-per type of reset: empty when the account has none, null when no count was read. A record includes `name`, `family`, `window`, `percent`, `resets_at`, `kind`, `source`,
+per grant, so one type can have several: empty when the account has none, null when no count was read. A record includes `name`, `family`, `window`, `percent`, `resets_at`, `kind`, `source`,
 `state`, `diagnostic` and `note`. Percentages mean consumed allowance. Window names include `5h`,
 `weekly` and duration labels such as `43200min`; missing windows are absent, not observed zeros.
 The JSON keeps reported model-scoped windows omitted by the compact human layout, and excludes

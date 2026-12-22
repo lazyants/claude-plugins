@@ -362,8 +362,7 @@ struct LargeView: View {
             VStack(spacing: 0) {
                 ForEach(Array(part.shown.enumerated()), id: \.offset) { index, item in
                     let (section, rows) = item
-                    // Beside two limits there is no room, and the only vendor with two has no resets.
-                    let resets: CGFloat? = section.columns.isEmpty && rows.contains { $0.resets != nil } ? 44 : nil
+                    let resets: CGFloat? = rows.contains { $0.resets != nil } ? 44 : nil
                     Heading(title: section.title, columns: section.columns, more: section.more_columns, nameWidth: 62,
                             resetsWidth: resets, control: index == 0 ? control : nil)
                         .frame(height: 20).padding(.top, index == 0 ? 0 : 4)

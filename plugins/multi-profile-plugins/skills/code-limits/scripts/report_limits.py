@@ -540,7 +540,7 @@ def _relative(when: datetime.datetime, now: datetime.datetime) -> str:
 
 
 class Voucher(NamedTuple):
-    """Resets of one type: how many are left and when the first of them lapses."""
+    """Resets of one type that lapse together: how many are left, and when they do."""
 
     title: str
     left: int
@@ -586,7 +586,7 @@ class Record:
         self.freshness = freshness
         self.diagnostic = diagnostic
         self.note = note
-        # What the voucher record found, by type. None: no count was read; empty: a measured zero.
+        # What the voucher record found, grant by grant. None: no count was read; empty: a measured zero.
         # A title and an expiry are optional in the vendor's payload and neither may ever gap a
         # run: a home that reports a count and nothing else still renders, with less to say.
         self.vouchers = vouchers
@@ -1315,8 +1315,11 @@ def _scoped_model(blob: dict) -> str:
     limits = inner.get("limits") if isinstance(inner, dict) else None
     for item in limits if isinstance(limits, list) else []:
         if _is_scoped(item):
-            model = _obj(_obj(item.get("scope")).get("model"))
-            return _text(model.get("display_name"), 40)
+            try:
+                model = _obj(_obj(item.get("scope")).get("model"))
+                return _text(model.get("display_name"), 40)
+            except Malformed:
+                break
     return "One-model"
 
 
@@ -1366,7 +1369,6 @@ def _claude_vouchers(blob: dict, agent: str) -> Record:
         except Malformed:
             expires = None
         vouchers.append(Voucher(_claude_voucher_title(grant, blob), grant["resets_left"], expires))
-    vouchers = _by_type(vouchers)
     return Record(VOUCHER_NAME, REPORTED, freshness=str(sum(v.left for v in vouchers)), info=True,
                   vouchers=vouchers,
                   note="read only; redeem one in Claude Code with /limit-reset, never from here")
@@ -1666,13 +1668,12 @@ def _codex_records(home: Path) -> list[Record]:
                 except Malformed:
                     title = ""
                 found.append(Voucher(title, 1, expires))
-            vouchers = _by_type(found)
             if len(found) != count:
                 # The list does not account for the count, and the count is the validated figure.
-                first = vouchers[0] if vouchers else Voucher("", 0, None)
-                vouchers = [first._replace(left=count)] if count else []
+                first = _by_type(found)[0] if found else Voucher("", 0, None)
+                found = [first._replace(left=count)] if count else []
             records.append(Record(
-                VOUCHER_NAME, REPORTED, freshness=str(count), info=True, vouchers=vouchers,
+                VOUCHER_NAME, REPORTED, freshness=str(count), info=True, vouchers=found,
                 note="read only; redeem one in the Codex TUI with /usage, never from here",
             ))
 
@@ -2107,7 +2108,7 @@ def _voucher_band(vouchers: list[Row], infos: list[Row], now: datetime.datetime,
     def quoted(voucher: Voucher) -> str:
         return _safe_name(json.dumps(voucher.title, ensure_ascii=False)) if voucher.title else ""
 
-    listed = [v for row in vouchers for v in row.record.vouchers or ()]
+    listed = [v for row in vouchers for v in _by_type(row.record.vouchers or [])]
     count_width = max((len(str(v.left)) for v in listed), default=0)
     title_width = max((_width(quoted(v)) for v in listed), default=0)
     for _ident, where, _group, record in vouchers:
@@ -2120,7 +2121,7 @@ def _voucher_band(vouchers: list[Row], infos: list[Row], now: datetime.datetime,
             # `not reported` a backend sends when it has no voucher data at all.
             body = paint(record.freshness, DIM)
         else:
-            for voucher in record.vouchers:
+            for voucher in _by_type(record.vouchers):
                 body = paint(str(voucher.left), BOLD + ";" + GREEN)
                 if voucher.title or voucher.expires is not None:
                     body += " " * (count_width - len(str(voucher.left)) + 2) + quoted(voucher)

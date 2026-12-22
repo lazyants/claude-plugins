@@ -287,12 +287,17 @@ class InstallTests(unittest.TestCase):
 
     def test_the_replaced_widget_process_is_ended_before_the_first_redraw(self):
         # macOS keeps the old copy's process and discards what it draws: a widget frozen for good.
-        self.fail_next("pkill", 1)  # nothing was running, which is no error
         self.installed()
         steps = (self.root / "calls").read_text().splitlines()
         stop = steps.index(f"pkill -U {os.getuid()} -x {I.WIDGET_MODULE}")
         self.assertGreater(stop, max(n for n, s in enumerate(steps) if s.startswith("pluginkit")))
         self.assertLess(stop, next(n for n, s in enumerate(steps) if "bootstrap" in s))
+
+    def test_no_old_widget_is_no_error_but_one_that_stays_is(self):
+        (self.bin / "pkill").write_text("#!/bin/sh\nexit 1\n")
+        self.installed()
+        (self.bin / "pkill").write_text("#!/bin/sh\necho not permitted >&2\nexit 3\n")
+        self.refused("stop the old widget: not permitted")
 
     def test_an_agent_that_will_not_stop_keeps_its_files(self):
         self.installed()

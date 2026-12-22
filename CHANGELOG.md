@@ -8,7 +8,7 @@ All notable changes to `lazyants/claude-plugins` are documented here, with one e
 
 - The large macOS widget shows how many one-shot resets each Claude Code and Codex account has left
   and when the first of them expires.
-- `code-limit --json` carries `reset_vouchers` for each profile: title, count and first expiry.
+- `code-limit --json` carries `reset_vouchers` for each profile: title, count and expiry of each grant.
 
 ### Changed
 
