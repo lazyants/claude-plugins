@@ -2,6 +2,27 @@
 
 All notable changes to `lazyants/claude-plugins` are documented here, with one exception: **`literary-translator` keeps its own changelog at [`plugins/literary-translator/CHANGELOG.md`](plugins/literary-translator/CHANGELOG.md)** — its releases after 1.1.0, and its Known limitations, live there, and the `[literary-translator 1.1.0]` entry below is frozen rather than continued. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning is per-plugin, not repo-wide.
 
+## [multi-profile-plugins 1.11.0] — 2026-12-22
+
+### Added
+
+- The large macOS widget shows how many one-shot resets each Claude Code and Codex account has left
+  and the date and time when the first of them expires. Resets for one model only are not counted.
+- `code-limit --json` carries `reset_vouchers` for each profile: title, count and expiry of each
+  grant, and whether it is for one model only.
+
+### Changed
+
+- `code-limit` lists reset vouchers by type. A full reset and a reset for one model, such as Fable,
+  have a line each, with their own count and expiry. Before, one line showed the sum of all of them
+  beside the name of just one.
+
+### Fixed
+
+- The macOS widget no longer freezes after it is installed again. macOS kept the replaced copy
+  running and discarded everything it drew. The installer now ends that process. To get this, run
+  `install_widget.py` once more after the update.
+
 ## [multi-profile-plugins 1.10.0] — 2026-12-21
 
 ### Added

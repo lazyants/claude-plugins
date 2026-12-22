@@ -80,7 +80,7 @@ class InstallTests(unittest.TestCase):
         self.home.mkdir()
         self.bin = self.root / "bin"
         self.bin.mkdir()
-        for tool in ("swiftc", "codesign", "launchctl", "open", "pluginkit"):
+        for tool in ("swiftc", "codesign", "launchctl", "open", "pluginkit", "pkill"):
             (self.bin / tool).write_text(STUB)
             (self.bin / tool).chmod(0o755)
         (self.bin / "python3").write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
@@ -284,6 +284,24 @@ class InstallTests(unittest.TestCase):
                  for tool, verb in steps if tool in ("launchctl", "open")]
         self.assertEqual(steps, ["launchctl bootout", "launchctl print", "launchctl bootout",
                                  "launchctl print", "open", "launchctl bootstrap"])
+
+    def test_the_replaced_widget_process_is_ended_before_the_first_redraw(self):
+        # macOS keeps the old copy's process and discards what it draws: a widget frozen for good.
+        self.installed()
+        steps = (self.root / "calls").read_text().splitlines()
+        stop = next(n for n, s in enumerate(steps) if s.startswith("pkill "))
+        pattern = steps[stop].split(" -f ")[1]
+        inside = f"Contents/PlugIns/{I.WIDGET_MODULE}.appex/Contents/MacOS/{I.WIDGET_MODULE}"
+        self.assertTrue(re.search(pattern, f"{self.app}/{inside} -LaunchArguments x"))
+        self.assertFalse(re.search(pattern, f"{self.root}/other/Code Limit.app/{inside}"))
+        self.assertGreater(stop, max(n for n, s in enumerate(steps) if s.startswith("pluginkit")))
+        self.assertLess(stop, next(n for n, s in enumerate(steps) if "bootstrap" in s))
+
+    def test_no_old_widget_is_no_error_but_one_that_stays_is(self):
+        (self.bin / "pkill").write_text("#!/bin/sh\nexit 1\n")
+        self.installed()
+        (self.bin / "pkill").write_text("#!/bin/sh\necho not permitted >&2\nexit 3\n")
+        self.refused("stop the old widget: not permitted")
 
     def test_an_agent_that_will_not_stop_keeps_its_files(self):
         self.installed()

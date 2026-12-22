@@ -28,6 +28,7 @@ import json
 import os
 import platform
 import plistlib
+import re
 import shutil
 import subprocess
 import sys
@@ -241,6 +242,19 @@ def register(app: Path) -> None:
     raise InstallError("macOS did not list the widget -- run this again")
 
 
+def stop_old_widget(app: Path) -> None:
+    """End the widget process of the copy just replaced. macOS keeps it running, asks it for every
+    redraw and discards what it draws, so the widget would stay frozen for as long as it lives.
+    macOS starts the new copy by itself. Exit 1 only says that none was running."""
+    # By the path it was started from, which it keeps after the bundle is moved: a copy built with
+    # --build-only has the same name.
+    widget = app / "Contents" / "PlugIns" / f"{WIDGET_MODULE}.appex" / "Contents" / "MacOS"
+    done = subprocess.run(["pkill", "-U", str(os.getuid()), "-f", f"^{re.escape(str(widget))}/"],
+                          capture_output=True, text=True)
+    if done.returncode > 1:
+        raise InstallError(f"stop the old widget: {done.stderr.strip() or done.returncode}")
+
+
 def first_read(state: Path, before: float) -> None:
     """Wait for the agent's own first run, the only test of what it can reach under launchd."""
     log = state / LOG_NAME
@@ -276,6 +290,7 @@ def install(home: Path, app: Path, plist: Path, report: Path, report_args: list[
     unload_agent()
     (home / REQUEST).touch()
     register(app)
+    stop_old_widget(app)
 
     plist.parent.mkdir(parents=True, exist_ok=True)
     plist.write_bytes(plistlib.dumps(agent_plist(home, app, report, report_args)))

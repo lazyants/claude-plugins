@@ -2291,11 +2291,12 @@ with tempfile.TemporaryDirectory() as tmp:
         done, _, _ = run(["--claude-profile", str(claude_ok), "--codex-home", str(home)],
                          root=root, stub_result=dict(DEFAULT_RESULT, rateLimitResetCredits={
                              "availableCount": 2, "credits": credits}))
-        rows = voucher_rows(done.stdout, ".codexZ")
+        band = voucher_rows(done.stdout)
+        rows = band[next(n for n, row in enumerate(band) if row.startswith(".codexZ")):]
         check(f"45 {label} does not gap the run", done.returncode == 0,
               f"rc={done.returncode}\n{done.stdout}")
         check(f"45 {label} still prints the validated count",
-              len(rows) == 1 and rows[0].split()[1] == "2", str(rows))
+              sum(int(row.removeprefix(".codexZ").split()[0]) for row in rows) == 2, str(rows))
         check(f"45 {label} keeps the usage rows beside it", "54%" in done.stdout, done.stdout)
 
 # --- 46 -- a candidate-level diagnostic must still REACH stdout ---------------------------------
@@ -3406,14 +3407,92 @@ row, done = cedar_run(".claude77", {"eligible": True, "grants": [grant(ends="not
 check("77 a non-ISO ends_at drops the expiry and keeps the count",
       row.split()[1:2] == ["1"] and "expires" not in row, row)
 check("77 a non-ISO ends_at exits 0", done.returncode == 0, done.stdout)
-row, done = cedar_run(".claude77", {"eligible": True, "next_grant_id": "g2", "grants": [
-    grant("g1", 1, "first-label", ends=iso(24)),
-    grant("g2", 2, "second-label", ends=iso(120))]})
-check("77 two grants sum their resets_left", row.split()[1:2] == ["3"], row)
-check("77 the detail comes from the grant next_grant_id names",
-      "second-label" in row and "first-label" not in row, row)
-check("77 the expiry comes from that same grant, not the first",
-      "in 4d" in row and "in 23h" not in row and "in 1d" not in row, row)
+# Grants are listed by TYPE, and the type is what a grant clears, not the label it came with.
+# Fable's own name arrives in the usage half of the same reply.
+SCOPED_LIMIT = {"kind": "weekly_scoped", "percent": 0, "is_active": False, "resets_at": None,
+                "scope": {"model": {"id": None, "display_name": "Fable"}, "surface": None}}
+FULL = {"clears": ["seven_day", "seven_day_overage_included"]}
+SCOPED = {"clears": ["seven_day_overage_included"]}
+
+
+def typed_blob(grants: list, limits: Any = None) -> dict:
+    return {"limits": [SCOPED_LIMIT] if limits is None else limits,
+            "cedar_ember": {"eligible": True, "next_grant_id": "g2", "grants": grants}}
+
+
+def types_of(grants: list, limits: Any = None) -> list:
+    record = R._claude_vouchers(typed_blob(grants, limits), "agent")
+    return [(v.title, v.left) for v in R._by_type(record.vouchers)]
+
+
+mixed = [{**grant("g1", 1, "one Fable reset", ends=iso(240)), **SCOPED},
+         {**grant("g2", 1, "December", ends=iso(60)), **FULL},
+         {**grant("g3", 2, "one more Fable reset", ends=iso(120)), **SCOPED},
+         {**grant("g4", 0, "spent", ends=iso(1)), **FULL}]
+check("77 the first to lapse is on top, whatever its type, and a spent one is left out",
+      types_of(mixed) == [("Full reset", 1), ("Fable reset", 2), ("Fable reset", 1)],
+      str(types_of(mixed)))
+check("77 grants of one type that lapse together are summed",
+      types_of([mixed[0], {**mixed[2], "ends_at": mixed[0]["ends_at"]}]) == [("Fable reset", 3)])
+check("77 a model-only grant is still told apart when the model has no name",
+      types_of(mixed[:1], []) == [("One-model reset", 1)]
+      and types_of(mixed[:1], [{**SCOPED_LIMIT, "scope": {"model": None}}])
+      == [("One-model reset", 1)], str(types_of(mixed[:1], [])))
+check("77 an unknown set of limits keeps the vendor's label",
+      types_of([{**grant(label="Odd"), "clears": ["new_window"]}, grant(label="Bare")])
+      == [("Odd", 1), ("Bare", 1)])
+check("77 two unknown sets of limits stay apart under one label",
+      types_of([{**grant(label="Gift", ends=mixed[0]["ends_at"]), "clears": limits}
+                for limits in (["a"], ["b", "c"], ["c", "b"])]) == [("Gift", 1), ("Gift", 2)])
+check("77 only a grant that lifts nothing but the model's own limit is model-only",
+      [v.model_only for v in R._claude_vouchers(typed_blob(mixed), "agent").vouchers]
+      == [True, False, True])
+lapsed, known, unknown = (R.Voucher("", 1, when) for when in
+                          (R._from_iso(iso(-9)), R._from_iso(iso(9)), None))
+check("77 a lapsed, a usable and an undated reset never share a line",
+      R._by_type([unknown, known, lapsed, unknown])
+      == [lapsed, known, unknown._replace(left=2)])
+check("77 every grant spent is a measured zero",
+      R._claude_vouchers(typed_blob(mixed[3:]), "agent").vouchers == [])
+
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    p77 = make_claude(root, ".claude77", cached(entries=[entry()]))
+    c77 = make_codex_home(root, ".codex77")
+    later, sooner = epoch(24 * 9), epoch(24 * 4)
+    argv77 = ["--claude-profile", str(p77), "--codex-home", str(c77)]
+    kwargs77: dict = dict(root=root, https_status=200, https_body=json.dumps(typed_blob(mixed, [
+        SCOPED_LIMIT, {"kind": "weekly_all", "percent": 21, "is_active": True,
+                       "resets_at": iso(48)}])),
+        stub_result=dict(DEFAULT_RESULT, rateLimitResetCredits={"availableCount": 3, "credits": [
+            {"status": "available", "title": "Full reset", "expiresAt": later},
+            {"status": "available", "title": "Full reset", "expiresAt": sooner},
+            {"status": "available", "title": "Weekly reset", "expiresAt": later}]}))
+    page, _, _ = run(argv77, **kwargs77)
+    band = [row.split("  expires")[0].split() for row in voucher_rows(page.stdout)]
+    check("77 each type has its own line, and a home's name is printed once", band == [
+        [".claude77", "1", '"Full', 'reset"'], ["2", '"Fable', 'reset"'],
+        ["1", '"Fable', 'reset"'], [".codex77", "1", '"Full', 'reset"'],
+        ["1", '"Full', 'reset"'], ["1", '"Weekly', 'reset"']], str(band))
+    starts = {row.index("expires") for row in page.stdout.splitlines() if "expires " in row}
+    check("77 the expiry dates line up", len(starts) == 1, page.stdout)
+    listed, _, _ = run([*argv77, "--json"], **kwargs77)
+    profiles = json.loads(listed.stdout)["profiles"]
+    # Not summed: one grant of a type can lapse while the widget still shows this reading.
+    check("77 --json carries every grant beside the records",
+          [[(v["title"], v["count"]) for v in p["reset_vouchers"]] for p in profiles]
+          == [[("Fable reset", 1), ("Full reset", 1), ("Fable reset", 2)],
+              [("Full reset", 1), ("Full reset", 1), ("Weekly reset", 1)]], listed.stdout)
+    check("77 with the expiry of each",
+          [R._from_iso(v["expires_at"]).timestamp() for v in profiles[1]["reset_vouchers"]]
+          == [later, sooner, later],
+          listed.stdout)
+    unread = json.loads(run([*argv77, "--json"], root=root, https_status=500, https_body="",
+                            stub_result=dict(DEFAULT_RESULT, rateLimitResetCredits={
+                                "availableCount": 0}))[0].stdout)["profiles"]
+    check("77 --json tells no count from a count of zero",
+          [p["reset_vouchers"] for p in unread] == [None, []], str(unread))
+
 hostile = 'x" expires 31 Dec 2099 CEST  in 9999d "'
 row, done = cedar_run(".claude77", {"eligible": True, "grants": [grant(label=hostile)]})
 check("77 a quote inside the label is escaped, so the quoted span cannot close early",
@@ -3457,8 +3536,10 @@ with tempfile.TemporaryDirectory() as tmp:
           done79.stdout)
     row79 = band_row(done79.stdout, ".codex79")
     check("79 the Codex voucher row is unaffected -- its exact count and quoted title",
-          row79.split()[1:2] == ["2"] and '"Codex gift"' in row79,
+          row79.split()[1:2] == ["1"] and '"Codex gift"' in row79,
           done79.stdout)
+    check("79 a credit the count has and the list does not is shown with no expiry",
+          voucher_rows(done79.stdout)[-1] == "1", done79.stdout)
 script_source = SCRIPT.read_text(encoding="utf-8")
 check("79 the redeem endpoint's name appears nowhere in the module",
       "reset_rate_limits" not in script_source)
@@ -3934,7 +4015,7 @@ if failures:
 # The count this revision actually runs, not a floor left behind by an older one. A stale floor
 # lets every check a revision ADDED disappear while the suite still prints PASS -- 53 of them, at
 # the point this was noticed. Raise it with the suite.
-MIN_CHECKS = 1211
+MIN_CHECKS = 1222
 if checks < MIN_CHECKS:
     print(f"FAIL: only {checks} checks ran, expected at least {MIN_CHECKS}")
     sys.exit(1)
